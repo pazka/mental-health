@@ -59,10 +59,11 @@ export function mountOriginal({ title, sourceUrl, loadSource }) {
   const narrow = matchMedia("(max-width: 1099px)");
   const behind = () => document.querySelector("main");
   // the window crosses 1100 px while the panel is open: the page behind follows
-  narrow.addEventListener("change", () => {
+  const onWidth = () => {
     const main = behind();
     if (main && !panel.hidden) main.inert = narrow.matches;
-  });
+  };
+  narrow.addEventListener("change", onWidth);
   const onKey = (e) => {
     if (e.key === "Escape" && !panel.hidden) close();
   };
@@ -115,6 +116,7 @@ export function mountOriginal({ title, sourceUrl, loadSource }) {
     close,
     destroy: () => {
       reset();
+      narrow.removeEventListener("change", onWidth);
       panel.remove();
     },
   };

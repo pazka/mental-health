@@ -242,12 +242,12 @@ const lines = [
     .map(([k, v]) => `${k} ≥ ${pct(v)}`)
     .join(", ")}; positions within 6 pt; no total the reference does not have.`,
   "",
-  "| Form | Result | Structure | Wording | Choices | Totals | Positions | Fields | Total places | Extra totals | Median distance | Rounds | Tokens in/out | Time |",
-  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+  "| Form | Result | Structure | Wording | Choices | Totals | Positions | Fields | Total places | Total names | Extra totals | Median distance | Rounds | Tokens in/out | Time |",
+  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   ...results.map((r) =>
     r.error
-      ? `| ${r.form} | error: ${r.error.slice(0, 80)} | | | | | | | | | | | | ${r.seconds ?? ""} s |`
-      : `| ${r.form} | ${r.pass ? "pass" : "**fail**"} | ${r.metrics.structure ? "ok" : `**${r.structure.questions[0]}/${r.structure.questions[1]} q, mark ${r.structure.mark ? "ok" : "differs"}**`} | ${pct(r.metrics.wording)} | ${pct(r.metrics.choices)} | ${pct(r.metrics.totals)} | ${pct(r.metrics.positions)} | ${pct(r.metrics.fields)} | ${pct(r.metrics.outputs)} | ${r.metrics.extraScores ? `**${r.scores.extra.join(", ")}**` : "none"} | ${r.metrics.positionMedianPt ?? "–"} pt | ${r.rounds ?? ""} | ${r.tokensIn ?? ""}/${r.tokensOut ?? ""} | ${r.seconds} s |`,
+      ? `| ${r.form} | error: ${r.error.slice(0, 80)} | | | | | | | | | | | | | ${r.seconds ?? ""} s |`
+      : `| ${r.form} | ${r.pass ? "pass" : "**fail**"} | ${r.metrics.structure ? "ok" : `**${r.structure.questions[0]}/${r.structure.questions[1]} q, mark ${r.structure.mark ? "ok" : "differs"}**`} | ${pct(r.metrics.wording)} | ${pct(r.metrics.choices)} | ${pct(r.metrics.totals)} | ${pct(r.metrics.positions)} | ${pct(r.metrics.fields)} | ${pct(r.metrics.outputs)} | ${r.metrics.scoreLabels === 1 ? "ok" : `**${r.scores.labels.filter((l) => !l.ok).map((l) => l.why).join("; ")}**`} | ${r.metrics.extraScores ? `**${r.scores.extra.join(", ")}**` : "none"} | ${r.metrics.positionMedianPt ?? "–"} pt | ${r.rounds ?? ""} | ${r.tokensIn ?? ""}/${r.tokensOut ?? ""} | ${r.seconds} s |`,
   ),
   "",
   `Passed: ${results.filter((r) => r.pass).length} / ${results.length}.`,

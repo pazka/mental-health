@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { compare, matchItems, norm, similarity } from "../eval/compare.js";
+import { compare, matchItems, norm, sameScoreLabel, similarity } from "../eval/compare.js";
 
 const REF = () => ({
   version: 1,
@@ -191,4 +191,34 @@ test("a choice header field with its values swapped fails", () => {
   const r = compare(swapped, ref);
   assert.ok(r.metrics.fields < 1);
   assert.equal(r.pass, false);
+});
+
+test("total names: neutral words may differ, any other added word fails", () => {
+  for (const [g, r] of [
+    ["Score total", "Total"], ["Total", "Score total"], ["Nombre de réponses", "Réponses"], ["Score total (0-63)", "Total"],
+    ["Sous-score A (items 1 à 5)", "Sous-score A"], ["Items cotés 2 ou 3", "Nombre d’items cotés 2 ou 3"], ["Note globale", "Score global"],
+    ["Score moyen", "Moyenne"], ["TOTAL :", "Total"],
+  ]) assert.equal(sameScoreLabel(g, r), true, `${g} / ${r}`);
+  for (const g of ["Total élevé", "Total anormal", "Total (dépression)", "Total critique", "Total limite", "Total faible", "Total majeur", "Total alarmant", "Total préoccupant", "Total moderate", "Total high risk", "Total : mild", "Score de gravité"]) {
+    assert.equal(sameScoreLabel(g, "Total"), false, g);
+  }
+});
+
+test("each judgement word is checked on its own", () => {
+  const ref = REF();
+  ref.scores[0].label = "Score de risque";
+  const g = structuredClone(ref);
+  g.scores[0].label = "Score de risque sévère";
+  assert.equal(compare(g, ref).pass, false);
+});
+
+test("choice header fields: paired by label; other value codes with the same labels and places pass", () => {
+  const ref = REF();
+  ref.fields.push({ key: "genre", label: "Genre", page: 0, type: "choice", y: 60, choices: [{ v: "F", label: "Femme", x: 100 }, { v: "H", label: "Homme", x: 160 }] });
+  const codes = structuredClone(ref);
+  codes.fields[2].choices = [{ v: "1", label: "Femme", x: 100 }, { v: "2", label: "Homme", x: 160 }];
+  assert.equal(compare(codes, ref).metrics.fields, 1);
+  const labels = structuredClone(ref);
+  labels.fields[2].choices = [{ v: "F", label: "Homme", x: 100 }, { v: "H", label: "Femme", x: 160 }];
+  assert.ok(compare(labels, ref).metrics.fields < 1);
 });

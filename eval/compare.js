@@ -96,19 +96,27 @@ export function matchScores(gen, ref) {
  * Words that would turn a count into a judgement (CLAUDE.md: counts and totals only). A generated
  * total or template that uses one the reference does not use fails the form.
  */
-const JUDGEMENT = /\b(sever|gravit|grave|seuil|leger|legere|modere|normal|patholog|risque|niveau|interpret|diagnost|probable|significati|clinique)/;
-const judgement = (text) => (norm(text).match(JUDGEMENT) || [null])[0];
+const JUDGEMENT = /(sever|gravit|grave|seuil|leger|legere|modere|normal|patholog|risque|niveau|interpret|diagnost|probable|significati|clinique|eleve|faible|critique|limite|majeur|mineur|alarm|preoccup|inquiet|mild|moderate|high|low|risk)/;
 
 /**
- * The same total's name: the same text give or take spelling, or one name made of the other's
- * words plus a few ("Score total" for "Total", "Nombre de réponses" for "Réponses").
+ * The same total's name: the same text give or take spelling, or the reference name with a few
+ * neutral words added or left out ("Score total" for "Total", "Nombre de réponses" for "Réponses",
+ * "Score total (0-63)"). Any other added word fails: an extra word is where a judgement would hide
+ * ("Total élevé", "Total anormal"), and no list of judgement words is ever complete.
  */
+const NEUTRAL = new Set(
+  "score scores total totale totaux note notes nombre nb de des d du la le les l a au aux en et sur pour par items item questions question reponses reponse cotes cotees cote cotee points point brut brute global globale general generale moyenne moyen sous partie echelle sous-score".split(" "),
+);
 export function sameScoreLabel(gen, ref) {
-  if (similarity(gen, ref) >= 0.8) return true;
-  const g = new Set(norm(gen).split(" ").filter(Boolean));
-  const r = new Set(norm(ref).split(" ").filter(Boolean));
-  const [small, big] = g.size <= r.size ? [g, r] : [r, g];
-  return small.size > 0 && [...small].every((w) => big.has(w)) && big.size - small.size <= 2;
+  if (similarity(gen, ref) >= 0.9) return true;
+  const g = norm(gen).split(/[\s']+/).filter(Boolean);
+  const r = norm(ref).split(/[\s']+/).filter(Boolean);
+  const rs = new Set(r);
+  const gs = new Set(g);
+  const added = g.filter((w) => !rs.has(w));
+  const dropped = r.filter((w) => !gs.has(w));
+  const neutral = (w) => NEUTRAL.has(w) || /^\d+$/.test(w) || /^[a-z]$/.test(w);
+  return g.length > 0 && r.length > 0 && added.every(neutral) && dropped.every(neutral);
 }
 
 /** A small seeded generator, so a run can be repeated exactly. */
@@ -241,9 +249,22 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
               return c ? [c.x, c.y ?? f.y] : [Infinity, Infinity];
             })
           : [[f.x, f.y]];
-    const order = rf.type === "choice" ? rf.choices.map((c) => String(c.v)) : [];
-    const a = spots(gf, order);
-    const b = spots(rf, order);
+    // choices paired by what the owner sees (the label), one to one; the value codes may differ
+    let a;
+    let b;
+    if (rf.type === "choice") {
+      const left = [...(gf.choices || [])];
+      b = rf.choices.map((c) => [c.x, c.y ?? rf.y]);
+      a = rf.choices.map((c) => {
+        const k = left.map((g, i) => ({ i, s: similarity(g.label ?? g.v, c.label ?? c.v) })).sort((x, y) => y.s - x.s)[0];
+        if (!k || k.s < 0.8) return [Infinity, Infinity];
+        const [g] = left.splice(k.i, 1);
+        return [g.x, g.y ?? gf.y];
+      });
+    } else {
+      a = spots(gf, []);
+      b = spots(rf, []);
+    }
     if (rf.type === "choice" && gf.choices.length !== rf.choices.length) return { key: rf.key, ok: false, why: "choices" };
     const ok = gf.page === rf.page && a.length === b.length && b.every((p, i) => dist(a[i], p) <= POSITION_TOLERANCE);
     return { key: rf.key, ok, why: ok ? undefined : "place" };
@@ -265,7 +286,8 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
     if (!gs) return { score: rs.id, ok: false, why: "missing" };
     const texts = [gs.label, ...(gs.out || []).map((o) => o.template ?? "")];
     const refTexts = [rs.label, ...(rs.out || []).map((o) => o.template ?? "")].join(" ");
-    const bad = texts.map(judgement).find((w) => w && !judgement(refTexts));
+    const refWords = new Set((norm(refTexts).match(new RegExp(JUDGEMENT.source, "g")) || []));
+    const bad = texts.flatMap((t) => norm(t).match(new RegExp(JUDGEMENT.source, "g")) || []).find((w) => !refWords.has(w));
     if (bad) return { score: rs.id, ok: false, why: `judgement word: ${bad}` };
     if (!sameScoreLabel(gs.label, rs.label)) return { score: rs.id, ok: false, why: `name: ${gs.label}` };
     const tplOk = (rs.out || []).every((o, i) => {
