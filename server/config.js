@@ -4,6 +4,7 @@
 import { fileURLToPath } from "node:url";
 
 function positive(env, name, fallback) {
+  if (!Number.isInteger(fallback) || fallback <= 0) throw new Error(`${name}: bad default ${fallback}`);
   const raw = env[name];
   if (raw === undefined || raw === "") return fallback;
   const n = Number(raw);
@@ -36,7 +37,7 @@ export function loadConfig(env = process.env) {
     passwordHash: hash,
     sessionHours: positive(env, "APP_SESSION_HOURS", 12),
     // memory: the container has 256 MB; an upload is held in memory, then loaded by pdf-lib
-    maxUploadBytes: positive(env, "APP_MAX_UPLOAD_MB", "APP_MAX_IMPORT_MB", 25) * 1024 * 1024,
+    maxUploadBytes: positive(env, "APP_MAX_UPLOAD_MB", 25) * 1024 * 1024,
     // an import pack is JSON with base64 PDFs: buffer + string + parsed copy + decoded PDFs
     maxImportBytes: positive(env, "APP_MAX_IMPORT_MB", 32) * 1024 * 1024,
     anthropicKey: env.ANTHROPIC_API_KEY || "",

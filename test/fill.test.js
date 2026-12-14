@@ -45,3 +45,18 @@ test("dates are written the French way", () => {
   assert.equal(formatDate("2026-12-14"), "14/12/2026");
   assert.equal(formatDate("hier"), "hier");
 });
+
+test("choice fields: numeric values and per-choice y are drawn", async () => {
+  const s = {
+    mark: "cross",
+    scale: [{ v: 0, label: "Non" }, { v: 1, label: "Oui" }],
+    fields: [{ key: "saison", label: "Saison", type: "choice", page: 0, choices: [{ v: 1, label: "Été", x: 60, y: 90 }, { v: 2, label: "Hiver", x: 90, y: 90 }] }],
+    groups: [{ title: "G", items: [{ id: "1", label: "Q1", page: 0, y: 120, opts: [{ x: 300 }, { x: 350 }] }] }],
+  };
+  const fill = async (value) => fillPdf(s, await blank(1), { answers: new Map(), fields: { saison: value }, extras: {} }, { texts: [] });
+  const picked = await fill("2"); // the page keeps the answer as text
+  const none = await fill("");
+  // a cross was drawn: the page content grew
+  const content = async (bytes) => (await PDFDocument.load(bytes)).getPage(0).node.Contents() ? bytes.length : 0;
+  assert.ok((await content(picked)) > (await content(none)), "no cross for a numeric choice");
+});

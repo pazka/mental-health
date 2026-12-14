@@ -155,13 +155,15 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
     if (pathname === "/api/login" && m === "POST") {
       if (!config.passwordHash) return json(res, 503, { error: "login_not_configured" });
       // one password check at a time: parallel guesses cannot slip past the brake while scrypt runs
+      // the body is read BEFORE taking the lock, so a slow client cannot hold it; between the check
+      // and setting the lock there is no await
+      const body = parseJson(await readBody(req, 4096));
+      const password = isObj(body) && typeof body.password === "string" ? body.password : null;
+      if (password === null) return json(res, 400, { error: "bad_body" });
       const wait = sessions.lockedFor();
       if (wait || loginBusy) return json(res, 429, { error: "locked", retry_s: Math.max(1, Math.ceil(wait / 1000)) });
       loginBusy = true;
       try {
-        const body = parseJson(await readBody(req, 4096));
-        const password = isObj(body) && typeof body.password === "string" ? body.password : null;
-        if (password === null) return json(res, 400, { error: "bad_body" });
         if (!(await verifyPassword(password, config.passwordHash))) {
           sessions.failed();
           log.warn("login_failed", "wrong password");
@@ -203,15 +205,21 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
       if (!list || !list.length || list.length > 100) throw bad("bad_pack");
       if (!list.every((f) => isObj(f) && typeof f.pdf === "string" && f.pdf.length && isObj(f.model))) throw bad("bad_pack");
       const created = [];
-      for (const f of list) {
-        const meta = await store.create({ bytes: Buffer.from(f.pdf, "base64"), type: "application/pdf", title: String(f.model.title ?? "").slice(0, 200) });
-        try {
-          await store.saveModel(meta.id, f.model);
-          await store.updateMeta(meta.id, { example: f.example === true });
-        } catch (err) {
-          await store.updateMeta(meta.id, { status: "error", error: (err.details || [err.message]).join("; ").slice(0, 500) });
+      // all or nothing: if one PDF is unreadable, the forms already created by this pack are removed
+      try {
+        for (const f of list) {
+          const meta = await store.create({ bytes: Buffer.from(f.pdf, "base64"), type: "application/pdf", title: String(f.model.title ?? "").slice(0, 200) });
+          try {
+            await store.saveModel(meta.id, f.model);
+            await store.updateMeta(meta.id, { example: f.example === true });
+          } catch (err) {
+            await store.updateMeta(meta.id, { status: "error", error: (err.details || [err.message]).join("; ").slice(0, 500) });
+          }
+          created.push(meta.id);
         }
-        created.push(meta.id);
+      } catch (err) {
+        await Promise.all(created.map((id) => store.remove(id).catch(() => {})));
+        throw err;
       }
       log.info("forms_imported", "pack imported", { count: created.length });
       return json(res, 201, { created });

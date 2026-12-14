@@ -167,6 +167,17 @@ test("malformed input is a 400, never a 500", async () => {
   assert.equal((await authed(`/api/forms/${id}/model`, { method: "PUT", body: "null" })).status, 422);
 });
 
+test("login: a slow client cannot hold the login lock", async () => {
+  const { connect } = await import("node:net");
+  const sock = connect(Number(new URL(base).port), "127.0.0.1");
+  await new Promise((r) => sock.once("connect", r));
+  sock.write("POST /api/login HTTP/1.1\r\nHost: x\r\nX-Requested-With: fetch\r\nContent-Length: 200\r\n\r\n{\"pass");
+  await new Promise((r) => setTimeout(r, 50));
+  const res = await fetch(`${base}/api/login`, { method: "POST", headers: SAME, body: JSON.stringify({ password: PASSWORD }) });
+  sock.destroy();
+  assert.equal(res.status, 200);
+});
+
 test("a forged or expired cookie is not a session", async () => {
   const res = await get("/api/forms", { cookie: "mh_session=forged" });
   assert.equal(res.status, 401);
@@ -256,6 +267,14 @@ test("import: a pack of synthetic forms", async () => {
   assert.equal(a.status, "ready", a.error);
   assert.equal(a.example, true);
   assert.equal(b.status, "error");
+});
+
+test("import is all or nothing: one unreadable PDF leaves no form behind", async () => {
+  const before = (await (await authed("/api/forms")).json()).forms.length;
+  const pdf = (await syntheticPdf()).toString("base64");
+  const res = await authed("/api/import", { method: "POST", body: JSON.stringify({ forms: [{ model: MODEL, pdf }, { model: MODEL, pdf: Buffer.from("not a pdf").toString("base64") }] }) });
+  assert.equal(res.status, 400);
+  assert.equal((await (await authed("/api/forms")).json()).forms.length, before);
 });
 
 test("generation is refused when no LLM key is configured", async () => {
@@ -351,4 +370,9 @@ test("config rejects nonsense", () => {
   assert.throws(() => loadConfig({ APP_PORT: "abc" }), /APP_PORT/);
   assert.equal(loadConfig({}).port, 8000);
   assert.throws(() => loadConfig({ APP_PASSWORD_HASH: "plaintext" }), /APP_PASSWORD_HASH/);
+  const defaults = loadConfig({});
+  assert.equal(defaults.maxUploadBytes, 25 * 1024 * 1024);
+  assert.equal(defaults.maxImportBytes, 32 * 1024 * 1024);
+  assert.equal(defaults.sessionHours, 12);
+  assert.throws(() => loadConfig({ APP_MAX_UPLOAD_MB: "lots" }), /APP_MAX_UPLOAD_MB/);
 });
