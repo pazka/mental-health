@@ -73,7 +73,7 @@ input[type="text"], input[type="date"], textarea {
 }
 input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-.item { margin: 0 0 10px; padding: 14px 16px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; scroll-margin: 90px; }
+.item { position: relative; margin: 0 0 10px; padding: 14px 16px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; scroll-margin: 90px; }
 .item.done { border-color: color-mix(in srgb, var(--done) 45%, var(--line)); }
 .item legend { display: contents; }
 .item legend .q-text, .item legend .free-label { display: block; font-weight: 500; margin-bottom: 10px; }
@@ -164,3 +164,28 @@ kbd { font: inherit; font-size: 0.8em; padding: 1px 5px; border: 1px solid var(-
 .mark--text { width: 14px; height: 6px; border-radius: 2px; transform: translate(0, -100%); }
 .mark:hover, .mark:focus-visible, .mark.selected { outline: 2px solid #d0342c; outline-offset: 1px; z-index: 2; }
 .mark:active { cursor: grabbing; }
+
+/* original form beside the questions (public/original.js) */
+.original[hidden] { display: none; }
+.item legend .q-text { padding-right: 44px; }
+.q-orig { position: absolute; top: 12px; right: 12px; padding: 1px 7px; font: inherit; font-size: 0.75rem; line-height: 1.5; color: var(--muted);
+  background: transparent; border: 1px solid rgb(0 0 0 / 15%); border-radius: 999px; cursor: pointer; }
+.q-orig:hover, .q-orig:focus-visible { color: #2f5d50; border-color: #2f5d50; }
+.original { position: fixed; z-index: 20; top: 0; right: 0; bottom: 0; width: min(48vw, 760px); display: flex; flex-direction: column;
+  background: #f4f2ee; border-left: 1px solid rgb(0 0 0 / 12%); box-shadow: -8px 0 24px rgb(0 0 0 / 8%); }
+.original-head { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid rgb(0 0 0 / 10%); }
+.original-head strong { flex: 1; }
+.original-head .small-link { font-size: 0.9rem; }
+.original-pages { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.original-page { position: relative; flex: none; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 12%); }
+.original-page canvas { display: block; }
+.original-line { position: absolute; left: 0; right: 0; background: rgb(240 200 60 / 35%); border-block: 2px solid rgb(200 150 20 / 70%);
+  pointer-events: none; animation: original-fade 3s ease-out forwards; }
+@keyframes original-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .original-line { animation: none; } }
+/* wide screens: the questions move left so both stay readable */
+@media (min-width: 1100px) {
+  body.with-original main { max-width: min(1080px, calc(100vw - min(48vw, 760px))); margin: 0 min(48vw, 760px) 0 auto; }
+  body.with-original .dock { left: calc((100vw - min(48vw, 760px)) / 2); }
+}
+@media (max-width: 1099px) { .original { width: 100%; border-left: 0; } }
