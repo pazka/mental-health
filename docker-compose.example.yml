@@ -35,7 +35,7 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
     ports:
-      - "${APP_BIND:-127.0.0.1:9133}:8000"   # loopback only, never 0.0.0.0
+      - "${APP_BIND:-127.0.0.1:9145}:8000"   # loopback only, never 0.0.0.0 (registry: 11-BOX-STANDARD.md §4)
 
 volumes:
   mental-health-data:
