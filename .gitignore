@@ -1,0 +1,16 @@
+node_modules/
+dist/
+public/vendor/
+*.env
+.env
+!.env.example
+docker-compose.yml
+.DS_Store
+__pycache__/
+
+# never commit a form (CLAUDE.md)
+*.pdf
+*.png
+*.jpg
+*.jpeg
+!public/favicon.svg

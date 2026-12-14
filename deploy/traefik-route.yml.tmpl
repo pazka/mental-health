@@ -1,0 +1,22 @@
+# Rendered by hosh-deploy on the first deploy (copied at `register`) into
+# /root/hosh-deploy/edge/traefik/dynamic/mental-health.yml. @@TOKENS@@ are filled on the box.
+# hosh.it box standard: edge Traefik (host network, file provider) → loopback port of the container.
+# REVERT = delete this file (Traefik hot-reloads the directory).
+http:
+  routers:
+    mental-health:
+      rule: "Host(`@@HOST@@`)"
+      service: mental-health
+      entryPoints: [@@ENTRYPOINT@@]
+      middlewares: [mental-health-hsts]
+      tls: @@TLS@@
+  middlewares:
+    mental-health-hsts:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+  services:
+    mental-health:
+      loadBalancer:
+        servers:
+          - url: "http://@@BIND@@"

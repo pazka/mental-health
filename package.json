@@ -1,0 +1,21 @@
+{
+  "name": "mental-health",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "description": "Private tool: turn paper forms into fillable forms and download the original PDF filled in (mental-health.hosh.it)",
+  "license": "MIT",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs && node scripts/precompress.mjs",
+    "start": "node server/main.js",
+    "test": "node --test \"test/**/*.test.js\"",
+    "smoke": "node server/smoke.js",
+    "check": "node --check public/fill.js"
+  },
+  "dependencies": {
+    "pdf-lib": "1.17.1"
+  }
+}

@@ -1,0 +1,6 @@
+:root { font-family: system-ui, sans-serif; color: #1f2a28; background: #f6f3ee; }
+@media (prefers-color-scheme: dark) { :root { color: #e8ebe9; background: #171c1b; } }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
+.gate { text-align: center; padding: 24px; }
+.gate h1 { font-size: 1.6rem; margin: 0 0 8px; }
+.gate p { margin: 0; opacity: .75; }

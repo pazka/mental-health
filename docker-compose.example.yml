@@ -1,0 +1,36 @@
+# mental-health on the hosh.it box (no secrets here). On the box it becomes
+# /srv/mental-health/docker-compose.yml, validated and pinned by `hosh-deploy register`.
+# Box standard (hosh-migration 11-BOX-STANDARD.md): published on a LOOPBACK port only; the edge
+# Traefik (host network, file provider) routes mental-health.hosh.it to it (route rendered by
+# hosh-deploy from deploy/traefik-route.yml.tmpl).
+# No volume: the server is stateless. Answers are typed and turned into a PDF in each visitor's
+# browser; nothing is ever uploaded.
+name: mental-health
+services:
+  mental-health:
+    image: ${APP_IMAGE:-ghcr.io/pazka/mental-health:latest}
+    container_name: mental-health
+    restart: unless-stopped
+    env_file: ./mental-health.env          # chmod 600
+    # --- hardening (box standard) ---
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    user: "10001:10001"
+    pids_limit: 64
+    mem_limit: 128m                       # static files only (~2 MB); 512m (box default) is not needed
+    healthcheck:
+      # the image has no shell: node itself checks GET /healthz (200 + "status":"ok")
+      test: ["CMD", "/nodejs/bin/node", "/app/server/healthcheck.js"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+    ports:
+      - "${APP_BIND:-127.0.0.1:9133}:8000"   # loopback only, never 0.0.0.0
