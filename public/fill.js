@@ -79,8 +79,9 @@ export async function fillPdf(spec, templateBytes, { answers, fields, extras }, 
     const v = fields[f.key];
     if (!v) continue;
     if (f.type === "choice") {
-      const c = f.choices.find((c) => c.v === v);
-      if (c) cross(f.page, c.x, f.y);
+      // the page keeps answers as text: compare as text, so numeric values work too
+      const c = f.choices.find((c) => String(c.v) === String(v));
+      if (c) cross(f.page, c.x, c.y ?? f.y);
     } else if (f.type === "comb") {
       let s = v;
       if (f.fmt === "ddmmyy") {

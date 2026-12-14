@@ -2,15 +2,15 @@
 
 Deployment on the hosh.it box (box standard: `docs/BOX-CONTRACT.md`, copied from blueprincedraw).
 Releases deploy themselves through **hosh-deploy** (§1); a first install is a one-time on-box step
-(§1b). **Work in progress**: the current image is the static scaffold. The full app will add a login
-(owner-set password hash), a `/data` volume for uploaded forms and an Anthropic API key (owner secret,
-outbound `api.anthropic.com`); this file is updated with them.
+(§1b). The app has one login (owner-set password hash), a `/data` volume `mental-health-data` for the
+owner's forms, and (stage 2, optional) an Anthropic API key (owner secret, outbound `api.anthropic.com`).
 
 ## 0. Owner inputs before the first deploy (not guessed here)
 - DNS `mental-health.hosh.it` A → 54.37.70.57 (`scripts/dns-add.sh mental-health` in hosh-migration).
 - A loopback port from the registry in `11-BOX-STANDARD.md`. **9133 is a placeholder** asked to the
   box in pazka/hosh-management#65; change it in `.env.example`, `deploy/hosh-deploy.conf` and
   `docker-compose.example.yml` once answered.
+- The volume `mental-health-data` (created by compose) in the box backup set.
 - New third-party dependency **pdf-lib 1.17.1** (MIT): approved by the owner on 2026-12-14.
 
 ## 1. How releases go live
@@ -27,6 +27,9 @@ Box rules: `ACTIONS-LOG.md` intent BEFORE, result + revert AFTER; `smoke.sh` BEF
 sudo mkdir -p /srv/mental-health && sudo chmod 750 /srv/mental-health
 sudo bash -c 'cd /srv/mental-health && { [ -d .git ] || { git init -q && git remote add origin https://github.com/pazka/mental-health; }; } && git fetch -q --depth 1 origin tag v0.1.0 && git checkout -q v0.1.0'
 sudo bash -c 'cd /srv/mental-health && { [ -e mental-health.env ] || install -m 600 .env.example mental-health.env; }'
+# OWNER, at the keyboard (the password and the key are never seen by an agent, rule 9):
+sudo bash /srv/mental-health/scripts/set-password.sh /srv/mental-health/mental-health.env   # hashes with the image named in APP_IMAGE
+#   optional (stage 2): sudoedit /srv/mental-health/mental-health.env  ->  ANTHROPIC_API_KEY='…'
 sudo hosh-deploy register mental-health
 sudo hosh-deploy deploy mental-health v0.1.0
 ssh-keygen -q -t ed25519 -N '' -C hosh-deploy:mental-health -f /tmp/mental-health-deploy
@@ -39,29 +42,49 @@ set the registry line to `live`, and test Actions → deploy → `status`.
 **Revert:** `cd /srv/mental-health && sudo docker compose --env-file mental-health.env down` +
 `sudo rm /root/hosh-deploy/edge/traefik/dynamic/mental-health.yml /etc/hosh-deploy/apps/mental-health.conf` +
 `sudo bash /home/pazka/MIGRATION/scripts/setup-hosh-deploy.sh unkey mental-health` +
-`gh secret delete HOSH_DEPLOY_KEY -R pazka/mental-health` + `sudo rm -rf /srv/mental-health`. No volume.
+`gh secret delete HOSH_DEPLOY_KEY -R pazka/mental-health` + `sudo rm -rf /srv/mental-health`. The volume
+`mental-health-data` holds the owner's forms: keep it (or `docker volume rm` it only on the owner's word).
+
+**Backup:** the volume is small (blank PDFs + JSON models). Add `mental-health-data` to the box backup
+set; restoring = putting `forms/<id>/` folders back. The owner can also re-import a pack (Importer un pack).
 
 ## 2. Variables (`mental-health.env`, mode 600)
 | Variable | Default | Meaning |
 |---|---|---|
 | `APP_IMAGE` | `ghcr.io/pazka/mental-health:v0.1.0` | Release tag running (the only line hosh-deploy rewrites). |
 | `APP_BIND` | `127.0.0.1:9133` | Loopback port published for Traefik (to confirm). |
+| `APP_PASSWORD_HASH` | (none: login refused) | **Owner secret.** `scrypt$N$r$p$salt$hash`, written by `scripts/set-password.sh`. |
+| `ANTHROPIC_API_KEY` | (none) | **Owner secret, optional.** Enables "Créer le modèle" (stage 2). Without it, models are loaded as JSON. |
+| `APP_LLM_MODEL` | `claude-opus-5-5` | Model used to read a form. |
+| `APP_DATA_DIR` | `/data` | The volume. |
+| `APP_MAX_UPLOAD_MB` | `25` | Largest upload (held in memory). |
+| `APP_MAX_IMPORT_MB` | `32` | Largest import pack (JSON with base64 PDFs). |
+| `APP_SESSION_HOURS` | `12` | Login lifetime (sessions are in memory: a restart logs out). |
 | `APP_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (JSON lines). |
+
+**Login brake.** From the 5th wrong password, logins are refused for 5 s, doubling at each new failure
+(15 min at most); one password check runs at a time. The brake is global (one account), so someone
+hammering the login page can keep the owner out too. Way out: restart the container
+(`sudo docker restart mental-health` on the box, or Actions → deploy → current tag); it clears the
+brake and the sessions.
 
 ## 3. Capability checks
 All run by `/nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000` (`POST_DEPLOY`, and CI):
 
 | Feature | Request → expected |
 |---|---|
-| Health | `GET /healthz` → 200 `{"status":"ok","index":true,"pdf_lib":true,…}` |
-| Page + CSP | `GET /` → 200, `X-Robots-Tag: noindex, nofollow`, CSP `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'`, no inline script, no absolute URL |
-| Modules | `/fill.js`, `/vendor/pdf-lib.esm.min.js` → 200 JS, brotli |
+| Health | `GET /healthz` → 200 `{"status":"ok","index":true,"pdf_lib":true,"data_writable":true,"login_configured":…,"llm_configured":…}` |
+| Login page + CSP | `GET /` (no session) → 200 login page, `X-Robots-Tag: noindex, nofollow`, CSP `default-src 'self'; script-src 'self'; …; form-action 'none'; frame-ancestors 'none'`, no inline script, no absolute URL |
+| Login assets | `/login.js`, `/styles.css` → 200, brotli |
+| Gated | without a session `/app.js`, `/fill.js`, `/vendor/pdf-lib.esm.min.js` → 404, `/api/forms` → 401 |
 | Closed | `/.env`, `/.git/config`, `/server/main.js`, `/package.json`, `/vendor/` → 404 |
-| Read-only | `POST`/`PUT`/`DELETE /` → 405 |
-| Browser (manual) | open the site: the private-access page shows, DevTools shows no request outside the site |
+| Writes | `POST`/`PUT`/`DELETE /` → 405; cross-site `POST /api/forms` → 403 |
+| Browser (manual, owner) | log in, open a form, fill it, download: DevTools shows no request outside the site and no answer sent |
 
 ## 4. What runs
 Image `ghcr.io/pazka/mental-health:vX.Y.Z` (distroless Node 26, uid 10001, ~50 MB), container :8000 →
-`127.0.0.1:9133`, route `mental-health@file` (resolver `le`, HSTS), no volume, no outbound connection,
-Node permission model `--allow-fs-read=/app/ --allow-net` (listen only). Exfiltration route: none
-server-side (no data reaches the server); client-side the CSP blocks every other origin.
+`127.0.0.1:9133`, route `mental-health@file` (resolver `le`, HSTS), volume `mental-health-data` at
+`/data`, Node permission model `--allow-fs-read=/app/,/data/ --allow-fs-write=/data/ --allow-net`.
+Outbound: none in stage 1; `api.anthropic.com` once stage 2 is on and the key is set (blank form +
+example models only, never answers). Answers never reach the server; client-side the CSP blocks
+every other origin.

@@ -3,8 +3,8 @@
 # Box standard (hosh-migration 11-BOX-STANDARD.md): published on a LOOPBACK port only; the edge
 # Traefik (host network, file provider) routes mental-health.hosh.it to it (route rendered by
 # hosh-deploy from deploy/traefik-route.yml.tmpl).
-# No volume: the server is stateless. Answers are typed and turned into a PDF in each visitor's
-# browser; nothing is ever uploaded.
+# One volume, mental-health-data at /data: the owner's blank forms and their models (never in the
+# repo). Answers are typed and turned into a PDF in the browser; they never reach the server.
 name: mental-health
 services:
   mental-health:
@@ -21,7 +21,9 @@ services:
       - no-new-privileges:true
     user: "10001:10001"
     pids_limit: 64
-    mem_limit: 128m                       # static files only (~2 MB); 512m (box default) is not needed
+    mem_limit: 256m                       # uploads (25 MB) and import packs (32 MB) are read in memory
+    volumes:
+      - mental-health-data:/data
     healthcheck:
       # the image has no shell: node itself checks GET /healthz (200 + "status":"ok")
       test: ["CMD", "/nodejs/bin/node", "/app/server/healthcheck.js"]
@@ -34,3 +36,7 @@ services:
       options: { max-size: "10m", max-file: "5" }
     ports:
       - "${APP_BIND:-127.0.0.1:9133}:8000"   # loopback only, never 0.0.0.0
+
+volumes:
+  mental-health-data:
+    name: mental-health-data
