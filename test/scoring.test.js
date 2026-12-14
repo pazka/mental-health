@@ -91,6 +91,7 @@ test("validateModel refuses what would break the fill page or the PDF", () => {
     "specify without position": { groups: [{ title: "A", items: [item("a1", { specify: {} })] }] },
     "out without y": { scores: [{ id: "s", label: "S", items: "all", agg: "sum", out: [{ page: 0, x: 1 }] }] },
     "footer off the PDF": { footer: { page: 3, x: 1, y: 1 } },
+    "choice field with a numeric value": { fields: [{ key: "s", label: "S", type: "choice", page: 0, y: 5, choices: [{ v: 2, label: "Hiver", x: 1 }] }] },
   };
   assert.deepEqual(validateModel(base, 1), []);
   for (const [name, patch] of Object.entries(cases)) {

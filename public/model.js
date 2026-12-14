@@ -9,6 +9,7 @@
  *   scale?: [{ v, label }],                       default answer choices
  *   (page numbers count from 0)
  *   fields?: [{ key, label, page, x, y, type?: "text"|"date"|"choice"|"comb", size?, w?, choices?, xs?, fmt? }],
+ *     (a "choice" field's choices: [{ v: text, label, x, y? }]; the page keeps field answers as text)
  *   groups: [{ title, scale?, items: [{ id, n?, label, page, y, opts: [{ x, y?, w? }], choices?, multi?, free?, specify? }] }],
  *   comment?: { label, page, x, y, w },
  *   scores?: [...]  (see scoring.js),  footer?: { page, x, y }
@@ -109,8 +110,8 @@ export function validateModel(m, pageCount = Infinity) {
       if (!isNum(f.y) || !Array.isArray(f.xs) || !f.xs.length || !f.xs.every(isNum)) errs.push(`${where} : cases (xs) invalides`);
     } else if (type === "choice") {
       page(f.page, where);
-      if (!Array.isArray(f.choices) || !f.choices.length || !f.choices.every((c) => isObj(c) && isVal(c.v) && typeof c.label === "string" && isNum(c.x) && isNum(c.y ?? f.y))) {
-        errs.push(`${where} : choix invalides (v, label, x, y)`);
+      if (!Array.isArray(f.choices) || !f.choices.length || !f.choices.every((c) => isObj(c) && typeof c.v === "string" && c.v.length <= 40 && typeof c.label === "string" && isNum(c.x) && isNum(c.y ?? f.y))) {
+        errs.push(`${where} : choix invalides (v en texte, label, x, y)`);
       }
     } else pos(f, where);
     if (f.w != null && !isNum(f.w)) errs.push(`${where} : w invalide`);

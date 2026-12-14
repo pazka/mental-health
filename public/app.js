@@ -264,7 +264,7 @@ function fieldInput(f, st) {
     return `<fieldset class="field choice"><legend>${esc(f.label)}</legend>${f.choices
       .map(
         (c) =>
-          `<label class="pill"><input type="radio" name="field:${esc(f.key)}" value="${esc(c.v)}" ${v === c.v ? "checked" : ""}><span>${esc(c.label)}</span></label>`,
+          `<label class="pill"><input type="radio" name="field:${esc(f.key)}" value="${esc(c.v)}" ${String(v) === String(c.v) ? "checked" : ""}><span>${esc(c.label)}</span></label>`,
       )
       .join("")}</fieldset>`;
   }
