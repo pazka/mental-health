@@ -5,7 +5,7 @@
  * which is compared with the form's reference model (eval/compare.js). See eval/README.md.
  *
  *   npm run build
- *   ANTHROPIC_API_KEY=… node eval/run.mjs --data ~/mh-eval [--only stai,beck] [--examples 2] [--concurrency 2]
+ *   ANTHROPIC_API_KEY=… node eval/run.mjs --data ~/mh-eval [--only form-a,form-b] [--examples 2] [--concurrency 2]
  *   node eval/run.mjs --data ~/mh-eval --reference-only     # checks the dataset itself, no API call
  *   node eval/run.mjs --data ~/mh-eval --dry-run            # the whole pipeline, Claude replaced by the reference
  *

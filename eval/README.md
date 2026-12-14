@@ -29,7 +29,7 @@ npm ci && npm run build
 node eval/run.mjs --data <dataset> --reference-only        # the dataset is sound (no API call)
 node eval/run.mjs --data <dataset> --dry-run                # the whole pipeline, Claude replaced by
                                                             # the reference: must pass 100 %
-ANTHROPIC_API_KEY=… node eval/run.mjs --data <dataset> [--only stai,beck] [--examples 2] [--concurrency 2]
+ANTHROPIC_API_KEY=… node eval/run.mjs --data <dataset> [--only form-a,form-b] [--examples 2] [--concurrency 2]
 ```
 `--examples n`: as in the app, up to n other forms of the dataset are given to Claude as examples
 (never the form under test). `APP_LLM_MODEL` picks the model (default `claude-opus-5-5`). A full run
