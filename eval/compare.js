@@ -109,27 +109,37 @@ const JUDGEMENT = /(sever|gravit|grave|seuil|leger|legere|modere|normal|patholog
 const CANON = { moyenne: "moyen", globale: "global", generale: "general", totale: "total", totaux: "total", brute: "brut", scores: "score",
   cotee: "cotes", cotees: "cotes", cote: "cotes", reponse: "reponses", item: "items", question: "questions", notes: "note" };
 const SET_ASIDE = new Set("de des du d l la le les au aux en et score note".split(" "));
-const SIGNS = /[<>≤≥⩽⩾≦≧＜＞+]/;
+const SIGN_FORMS = { "≦": "≤", "⩽": "≤", "≧": "≥", "⩾": "≥", "＜": "<", "＞": ">", "−": "-", "＝": "=", "％": "%" };
+/** Signs that change a meaning (comparison, minus, percent, arrows…), in order; a hyphen only before a digit. */
+function signsOf(text) {
+  return (text.match(/[<>≤≥⩽⩾≦≧＜＞=＝≈±%％↑↓*?+]|[-−](?=\s*\d)/g) || []).map((c) => SIGN_FORMS[c] ?? c).join("");
+}
 function nameKey(s) {
-  const text = String(s ?? "").replace(/\{\w+\}/g, " "); // template placeholders
+  const raw = String(s ?? "");
+  const holders = (raw.match(/\{\w+\}/g) || []).join(" "); // which numbers are printed, in order
+  const text = raw.replace(/\{\w+\}/g, " ");
   const key = norm(text)
     .split(/[\s']+/)
     .filter(Boolean)
     .map((w) => CANON[w] ?? w)
     .filter((w) => !SET_ASIDE.has(w));
-  return { words: [...new Set(key)].sort().join(" "), signs: SIGNS.test(text) };
+  return { words: [...new Set(key)].sort().join(" "), holders, signs: signsOf(text) };
 }
+const same = (a, b) => a.words === b.words && a.holders === b.holders && a.signs === b.signs;
 export function sameScoreLabel(gen, ref) {
   const a = nameKey(gen);
-  const b = nameKey(ref);
-  return a.words !== "" && a.words === b.words && a.signs === b.signs;
+  return a.words !== "" && same(a, nameKey(ref));
 }
-/** Two templates print the same text around the value (both empty is the same). */
+/** Two templates print the same text around the same numbers, in the same order (both empty is the same). */
 export function sameTemplate(gen, ref) {
   if (!gen && !ref) return true;
-  const a = nameKey(gen);
-  const b = nameKey(ref);
-  return a.words === b.words && a.signs === b.signs;
+  return same(nameKey(gen), nameKey(ref));
+}
+/** What a printed place writes, as a template: its own template, or the number its format prints. */
+export function printedAs(o) {
+  if (!o) return "";
+  if (o.template) return o.template;
+  return o.format === "answered" ? "{answered}" : o.format === "text" ? "{text}" : "{value}";
 }
 
 /** A small seeded generator, so a run can be repeated exactly. */
@@ -305,8 +315,12 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
     if (!sameScoreLabel(gs.label, rs.label)) return { score: rs.id, ok: false, why: `name: ${gs.label}` };
     // every template the generated total prints, including on places the paper form does not have
     const n = Math.max((rs.out || []).length, (gs.out || []).length);
-    const tplOk = Array.from({ length: n }, (_, i) => sameTemplate(gs.out?.[i]?.template ?? "", rs.out?.[i]?.template ?? "")).every(Boolean);
-    return tplOk ? { score: rs.id, ok: true } : { score: rs.id, ok: false, why: "template" };
+    const tplOk = Array.from({ length: n }, (_, i) => sameTemplate(printedAs(gs.out?.[i]), printedAs(rs.out?.[i]))).every(Boolean);
+    if (!tplOk) return { score: rs.id, ok: false, why: "template" };
+    // how the number is shown: "value / max" and the rounding of means
+    if ((gs.max ?? null) !== (rs.max ?? null)) return { score: rs.id, ok: false, why: "max" };
+    if (rs.agg === "mean" && (gs.decimals ?? 2) !== (rs.decimals ?? 2)) return { score: rs.id, ok: false, why: "decimals" };
+    return { score: rs.id, ok: true };
   });
   const scoreLabels = ratio(labelRows.filter((r) => r.ok).length, labelRows.length);
 

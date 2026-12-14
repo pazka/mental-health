@@ -241,6 +241,35 @@ test("templates: a threshold or an added word fails; an added printed place with
   assert.equal(compare(g, REF()).pass, false);
 });
 
+test("templates and printed places: the number printed, its order, every sign and its rounding must match", () => {
+  const ref = "Score total : {value} points";
+  for (const g of ["Score total : {answered} points", "Score total : {max} points", "Score total : points", "Score total : {value}/{max} points"]) {
+    assert.equal(sameTemplate(g, ref), false, g);
+  }
+  assert.equal(sameTemplate("{max} / {value}", "{value} / {max}"), false);
+  assert.equal(sameTemplate("{value} / {max}", "{value}/{max}"), true);
+  assert.equal(sameScoreLabel("Total ≤ 10", "Total ≥ 10"), false);
+  assert.equal(sameScoreLabel("Total ≧ 10", "Total ≥ 10"), true);
+  assert.equal(sameScoreLabel("Écart -10", "Écart 10"), false);
+  assert.equal(sameScoreLabel("Sous-score A", "Sous score A"), true);
+  for (const s of ["↑", "≈", "%", "*", "?", "="]) assert.equal(sameScoreLabel(`Total ${s}`, "Total"), false, s);
+
+  const answered = REF();
+  answered.scores[0].out[0].format = "answered";
+  assert.equal(compare(answered, REF()).pass, false, "prints the answered count instead of the value");
+  const extra = REF();
+  extra.scores[0].out.push({ page: 0, x: 300, y: 600 });
+  assert.equal(compare(extra, REF()).pass, false, "an added printed place without a template");
+  const max = REF();
+  max.scores[0].max = 99;
+  assert.equal(compare(max, REF()).pass, false, "another maximum");
+  const mean = () => ({ ...REF(), scores: [{ id: "m", label: "Moyenne", items: "all", agg: "mean", decimals: 1 }] });
+  const g = mean();
+  g.scores[0].decimals = 2;
+  assert.equal(compare(g, mean()).pass, false, "another rounding");
+  assert.equal(compare(mean(), mean()).pass, true);
+});
+
 test("two totals whose names are swapped fail, even with the right calculations", () => {
   const g = REF();
   [g.scores[0].label, g.scores[1].label] = [g.scores[1].label, g.scores[0].label];

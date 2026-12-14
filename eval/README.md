@@ -16,7 +16,7 @@ validation and the correction round) and compares the model Claude writes with t
 | fields | header fields: same key (or label), same kind, every box within 6 pt | 90 % of fields |
 | total places | where each total is written on the PDF, within 6 pt | 90 % |
 | extra totals | totals the reference does not have (an invented severity, a threshold…) | none |
-| total names | each total named as on the paper form: only case, accents, punctuation, link words (de, des, la…) and the words "score" or "note" may differ; the calculation (total, moyen, nombre…), every other word, every number and part letter must match, and a comparison sign must appear in both or neither. Templates follow the same rule, and an added printed place with a template fails | all |
+| total names | each total named as on the paper form: only case, accents, punctuation, link words (de, des, la…) and the words "score" or "note" may differ; the calculation (total, moyen, nombre…), every other word, every number and part letter must match, and every sign (≤ ≥ < > = % − ↑…) must be the same. Templates follow the same rule and must print the same numbers ({value}, {max}, {answered}…) in the same order; a place without a template counts as printing its format. An added printed place fails, and the maximum and the rounding of a mean must match | all |
 
 Counts and totals only: the evals compare numbers, never any interpretation (CLAUDE.md).
 
