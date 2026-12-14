@@ -99,46 +99,37 @@ export function matchScores(gen, ref) {
 const JUDGEMENT = /(sever|gravit|grave|seuil|leger|legere|modere|normal|patholog|risque|niveau|interpret|diagnost|probable|significati|clinique|eleve|faible|critique|limite|majeur|mineur|alarm|preoccup|inquiet|mild|moderate|high|low|risk)/;
 
 /**
- * The same total's name, as the paper form prints it, give or take a few words that change nothing:
- *   - words may be added only from a neutral list (score, total, nombre, items, numbers…);
- *   - words may be left out only if they are filler (score, total, nombre, de, la…);
- *   - at least one meaningful word is shared ("Score" is not "Total");
- *   - numbers, and capital letters naming a part (A, B), are the same when both names have some;
- *   - no comparison sign or "et plus" the reference does not have (a threshold in disguise).
- * "Score total" / "Total", "Nombre de réponses" / "Réponses", "Score moyen" / "Moyenne" pass;
- * "Total élevé", "Moyenne" for "Total", "Sous-score B" for "Sous-score A", "Total ≥ 10" fail.
+ * The same total's name, strictly: once case, accents, punctuation, small link words (de, la…) and
+ * the words "score" / "note" are set aside, both names have exactly the same words and the same
+ * numbers. "Score total" / "Total", "Score moyen" / "Moyenne", "Note globale" / "Score global" pass;
+ * any other change fails, whatever it is: another calculation ("Score moyen" for "Score total"),
+ * a judgement ("Total élevé"), a threshold ("Total ≥ 10", "Total 10+"). Strict on purpose: a name
+ * Claude rewords is a failure to look at, never a judgement let through (CLAUDE.md).
  */
 const CANON = { moyenne: "moyen", globale: "global", generale: "general", totale: "total", totaux: "total", brute: "brut", scores: "score",
   cotee: "cotes", cotees: "cotes", cote: "cotes", reponse: "reponses", item: "items", question: "questions", notes: "note" };
-const LINK = new Set("de des du d l la le les a au aux en et".split(" "));
-const FILLER = new Set([...LINK, "score", "total", "note", "nombre", "nb"]);
-const ADDABLE = new Set([...FILLER, ..."sur pour par items questions reponses cotes points brut global general moyen sous partie echelle".split(" ")]);
-const THRESHOLD = /[<>≤≥⩽⩾]|\d\s*\+|\b(et|ou) plus\b|\bau moins\b|\b(plus|moins) de\b|\bsuperieur|\binferieur|\bdepasse/;
-const words = (s) =>
-  norm(s)
+const SET_ASIDE = new Set("de des du d l la le les au aux en et score note".split(" "));
+const SIGNS = /[<>≤≥⩽⩾≦≧＜＞+]/;
+function nameKey(s) {
+  const text = String(s ?? "").replace(/\{\w+\}/g, " "); // template placeholders
+  const key = norm(text)
     .split(/[\s']+/)
     .filter(Boolean)
-    .map((w) => CANON[w] ?? w);
-const marks = (s) => ({
-  digits: [...String(s).matchAll(/\d+/g)].map((m) => m[0]).sort().join(","),
-  parts: [...String(s).matchAll(/(?:^|[^A-Za-zÀ-ÿ])([A-Z])(?![A-Za-zÀ-ÿ])/g)].map((m) => m[1]).sort().join(","),
-});
+    .map((w) => CANON[w] ?? w)
+    .filter((w) => !SET_ASIDE.has(w));
+  return { words: [...new Set(key)].sort().join(" "), signs: SIGNS.test(text) };
+}
 export function sameScoreLabel(gen, ref) {
-  const g = words(gen);
-  const r = words(ref);
-  if (!g.length || !r.length) return false;
-  if (THRESHOLD.test(norm(gen).replace(/'/g, " ") + String(gen).replace(/[^<>≤≥⩽⩾+]/g, "")) && !THRESHOLD.test(norm(ref) + String(ref).replace(/[^<>≤≥⩽⩾+]/g, ""))) return false;
-  const rs = new Set(r);
-  const gs = new Set(g);
-  const number = (w) => /^\d+$/.test(w);
-  if (!g.filter((w) => !rs.has(w)).every((w) => ADDABLE.has(w) || number(w) || w.length === 1)) return false;
-  if (!r.filter((w) => !gs.has(w)).every((w) => FILLER.has(w))) return false;
-  if (!g.some((w) => rs.has(w) && !LINK.has(w) && !number(w))) return false;
-  const a = marks(gen);
-  const b = marks(ref);
-  if (a.digits && b.digits && a.digits !== b.digits) return false;
-  if (a.parts && b.parts && a.parts !== b.parts) return false;
-  return true;
+  const a = nameKey(gen);
+  const b = nameKey(ref);
+  return a.words !== "" && a.words === b.words && a.signs === b.signs;
+}
+/** Two templates print the same text around the value (both empty is the same). */
+export function sameTemplate(gen, ref) {
+  if (!gen && !ref) return true;
+  const a = nameKey(gen);
+  const b = nameKey(ref);
+  return a.words === b.words && a.signs === b.signs;
 }
 
 /** A small seeded generator, so a run can be repeated exactly. */
@@ -312,11 +303,9 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
     const bad = texts.flatMap((t) => norm(t).match(new RegExp(JUDGEMENT.source, "g")) || []).find((w) => !refWords.has(w));
     if (bad) return { score: rs.id, ok: false, why: `judgement word: ${bad}` };
     if (!sameScoreLabel(gs.label, rs.label)) return { score: rs.id, ok: false, why: `name: ${gs.label}` };
-    const tplOk = (rs.out || []).every((o, i) => {
-      const a = gs.out?.[i]?.template ?? "";
-      const b = o.template ?? "";
-      return norm(a) === norm(b) || similarity(a, b) >= 0.8;
-    });
+    // every template the generated total prints, including on places the paper form does not have
+    const n = Math.max((rs.out || []).length, (gs.out || []).length);
+    const tplOk = Array.from({ length: n }, (_, i) => sameTemplate(gs.out?.[i]?.template ?? "", rs.out?.[i]?.template ?? "")).every(Boolean);
     return tplOk ? { score: rs.id, ok: true } : { score: rs.id, ok: false, why: "template" };
   });
   const scoreLabels = ratio(labelRows.filter((r) => r.ok).length, labelRows.length);

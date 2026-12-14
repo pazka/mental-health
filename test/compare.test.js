@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { compare, matchItems, norm, sameScoreLabel, similarity } from "../eval/compare.js";
+import { compare, matchItems, norm, sameScoreLabel, sameTemplate, similarity } from "../eval/compare.js";
 
 const REF = () => ({
   version: 1,
@@ -147,7 +147,7 @@ test("an invented total (not on the paper form) fails, even next to correct ones
 
 test("a total with another name is still the same total; totals are paired one to one", () => {
   const g = REF();
-  g.scores = [{ ...g.scores[0], id: "t", label: "Score total" }, { ...g.scores[1], id: "n", label: "Nombre de réponses" }];
+  g.scores = [{ ...g.scores[0], id: "t", label: "Score total" }, { ...g.scores[1], id: "n", label: "Les réponses" }];
   const r = compare(g, REF());
   assert.deepEqual(r.scores.matched, ["t", "n"]);
   assert.equal(r.metrics.totals, 1);
@@ -193,12 +193,10 @@ test("a choice header field with its values swapped fails", () => {
   assert.equal(r.pass, false);
 });
 
-test("total names: neutral words may differ, any other added word fails", () => {
-  for (const [g, r] of [
-    ["Score total", "Total"], ["Total", "Score total"], ["Nombre de réponses", "Réponses"], ["Score total (0-63)", "Total"],
-    ["Sous-score A (items 1 à 5)", "Sous-score A"], ["Items cotés 2 ou 3", "Nombre d’items cotés 2 ou 3"], ["Note globale", "Score global"],
-    ["Score moyen", "Moyenne"], ["TOTAL :", "Total"],
-  ]) assert.equal(sameScoreLabel(g, r), true, `${g} / ${r}`);
+test("total names: only case, accents, punctuation, link words and score/note may differ", () => {
+  for (const [g, r] of [["Score total", "Total"], ["Total", "Score total"], ["Score moyen", "Moyenne"], ["Note globale", "Score global"], ["TOTAL :", "Total"], ["Total des réponses", "Total réponses"]]) {
+    assert.equal(sameScoreLabel(g, r), true, `${g} / ${r}`);
+  }
   for (const g of ["Total élevé", "Total anormal", "Total (dépression)", "Total critique", "Total limite", "Total faible", "Total majeur", "Total alarmant", "Total préoccupant", "Total moderate", "Total high risk", "Total : mild", "Score de gravité"]) {
     assert.equal(sameScoreLabel(g, "Total"), false, g);
   }
@@ -223,15 +221,24 @@ test("choice header fields: paired by label; other value codes with the same lab
   assert.ok(compare(labels, ref).metrics.fields < 1);
 });
 
-test("total names: no swap between neutral names, parts and numbers kept, no threshold", () => {
+test("total names: another calculation, another part, any number or sign fails", () => {
   for (const [g, r] of [
     ["Moyenne", "Total"], ["Nombre de réponses", "Total"], ["Score", "Total"], ["Points", "Total"], ["Réponses", "Total"], ["Total", "Réponses"],
-    ["Sous-score B", "Sous-score A"], ["Items cotés 0 ou 1", "Items cotés 2 ou 3"], ["Score sur 10", "Score sur 63"],
-    ["Total ≥ 10", "Total"], ["Total > 10", "Total"], ["Total 10+", "Total"], ["Total 10 et plus", "Total"], ["Total (pire)", "Total"],
+    ["Score moyen", "Score total"], ["Total moyen", "Total"], ["Moyenne totale", "Total"], ["Note moyenne", "Note totale"], ["Nombre total", "Score total"],
+    ["Nombre total de réponses", "Total"], ["Total des réponses", "Nombre de réponses"], ["Score des réponses", "Score total"],
+    ["Sous-score B", "Sous-score A"], ["Score partie b", "Score partie a"], ["Items cotés 0 ou 1", "Items cotés 2 ou 3"], ["Score sur 10", "Score sur 63"],
+    ["Total ≥ 10", "Total"], ["Total > 10", "Total"], ["Total ≧ 10", "Total"], ["Total ＞ 10", "Total"], ["Total 10+", "Total"], ["Total 10 et plus", "Total"],
+    ["Total sous 10", "Total"], ["Total 10", "Total"], ["Total (10)", "Total"], ["Total (pire)", "Total"],
   ]) assert.equal(sameScoreLabel(g, r), false, `${g} / ${r}`);
-  for (const [g, r] of [["Score total (0-63)", "Total"], ["Total /30", "Total"], ["Score moyen", "Moyenne"], ["Note globale", "Score global"], ["Total des réponses", "Total"]]) {
-    assert.equal(sameScoreLabel(g, r), true, `${g} / ${r}`);
-  }
+});
+
+test("templates: a threshold or an added word fails; an added printed place with a template fails", () => {
+  const ref = "Score total de l’échelle : {value} points";
+  assert.equal(sameTemplate("Score total de l'echelle : {value} points", ref), true);
+  for (const g of [`${ref} ≥ 10`, `${ref} (> 9)`, `${ref} (fort)`, "Score total de l’échelle : {value} pts, haut"]) assert.equal(sameTemplate(g, ref), false, g);
+  const g = REF();
+  g.scores[1].out = [{ page: 0, x: 480, y: 220, template: "{value} ≥ 2" }];
+  assert.equal(compare(g, REF()).pass, false);
 });
 
 test("two totals whose names are swapped fail, even with the right calculations", () => {
