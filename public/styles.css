@@ -148,6 +148,8 @@ a.button, label.button { cursor: pointer; background: var(--paper); display: inl
 /* ---------- position editor ---------- */
 .editor-bar, .editor-info { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 10px; }
 .editor-bar .spacer { flex: 1; }
+.editor-bar .hint { flex: 1 1 22rem; }
+.editor-actions { display: flex; gap: 10px; flex: none; margin-left: auto; }
 .editor-info { position: sticky; top: 0; z-index: 5; padding: 8px 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; font-size: 0.9rem; }
 .editor-info input { width: 6em; padding: 4px 6px; }
 kbd { font: inherit; font-size: 0.8em; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }

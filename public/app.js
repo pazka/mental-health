@@ -238,7 +238,13 @@ async function renderDetails(id) {
       await api(`forms/${id}/generate`, { method: "POST", body: JSON.stringify({ hint, pages }) });
       renderDetails(id);
     } catch (x) {
-      err.textContent = `Création impossible (${x.message}).`;
+      const why = {
+        busy: "une autre création est en cours, réessayez quand elle sera finie",
+        already_running: "elle est déjà en cours",
+        "too large": "les pages sont trop lourdes ensemble",
+        bad_pages: "les images des pages n'ont pas pu être préparées",
+      }[x.message] ?? x.message;
+      err.textContent = `Création impossible : ${why}.`;
       e.target.disabled = false;
       e.target.textContent = model ? "Recréer le modèle" : "Créer le modèle";
     }
@@ -251,7 +257,7 @@ async function renderDetails(id) {
       sources.delete(id);
       renderDetails(id);
     } catch (x) {
-      err.innerHTML = `Modèle refusé : ${esc(x.message)}${x.data?.details ? `<pre>${esc(x.data.details.join("\n"))}</pre>` : ""}`;
+      err.innerHTML = `Modèle refusé : ${esc(x.message === "generating" ? "une création de modèle est en cours, attendez sa fin" : x.message)}${x.data?.details ? `<pre>${esc(x.data.details.join("\n"))}</pre>` : ""}`;
     }
   });
   app.querySelector('[data-act="export"]')?.addEventListener("click", () =>

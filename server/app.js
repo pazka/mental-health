@@ -247,13 +247,18 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
       return res.end(m === "HEAD" ? undefined : pdf);
     }
     if (sub === "model" && m === "PUT") {
-      const meta = await store.saveModel(id, parseJson(await readBody(req, 2 * 1024 * 1024)));
+      const body = parseJson(await readBody(req, 2 * 1024 * 1024));
+      // a model loaded during a run would be overwritten silently when the run ends
+      if ((await store.get(id)).meta.status === "generating") return json(res, 409, { error: "generating" });
+      const meta = await store.saveModel(id, body);
       return json(res, 200, meta);
     }
     if (sub === "generate" && m === "POST") {
       if (!llm()) return json(res, 503, { error: "llm_not_configured" });
-      // the page images drawn by the owner's browser (see public/pages.js): a few MB
-      const body = parseJson(await readBody(req, config.maxImportBytes));
+      // one run at a time server-wide (memory); refused before the body is read
+      if (generator.busy()) return json(res, 409, { error: "busy" });
+      // the page images drawn by the owner's browser (see public/pages.js)
+      const body = parseJson(await readBody(req, config.maxGenerateBytes));
       if (!isObj(body)) throw bad("bad_body");
       const hint = typeof body.hint === "string" ? body.hint.slice(0, 2000) : undefined;
       const meta = await generator.start(id, { hint, pages: body.pages });

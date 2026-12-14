@@ -34,7 +34,8 @@ export function createStore({ dataDir, staticDir }) {
     const { PDFDocument } = await lib();
     if (type === "application/pdf") {
       const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-      return { pdf: bytes, pages: doc.getPageCount() };
+      const upright = await uprightPages(doc).catch(() => null);
+      return { pdf: upright ?? bytes, pages: doc.getPageCount() };
     }
     const doc = await PDFDocument.create();
     const img = type === "image/png" ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
@@ -45,6 +46,30 @@ export function createStore({ dataDir, staticDir }) {
     const page = doc.addPage([W, H]);
     page.drawImage(img, { x: 0, y: H - img.height * scale, width: img.width * scale, height: img.height * scale });
     return { pdf: Buffer.from(await doc.save()), pages: 1 };
+  }
+
+  /**
+   * Every position in a model is in points from the top-left of the page as it is seen. A page that
+   * is turned (/Rotate) or whose box does not start at 0,0 would put marks in the wrong place, so such
+   * a PDF is redrawn once, at upload, with upright pages that start at 0,0 (each page drawn as is
+   * inside a new page of the size it is seen at). PDFs that need nothing are kept byte for byte.
+   */
+  async function uprightPages(doc) {
+    const { PDFDocument, degrees } = await lib();
+    const pages = doc.getPages();
+    const needs = (p) => p.getRotation().angle % 360 !== 0 || p.getCropBox().x !== 0 || p.getCropBox().y !== 0;
+    if (!pages.some(needs)) return null;
+    const out = await PDFDocument.create();
+    for (const src of pages) {
+      const { x, y, width: w, height: h } = src.getCropBox();
+      const r = ((src.getRotation().angle % 360) + 360) % 360;
+      const embedded = await out.embedPage(src, { left: x, bottom: y, right: x + w, top: y + h });
+      const page = out.addPage(r % 180 ? [h, w] : [w, h]);
+      // /Rotate turns the page clockwise when it is shown; drawPage turns counter-clockwise around (x, y)
+      const at = { 0: [0, 0], 90: [0, w], 180: [w, h], 270: [h, 0] }[r] ?? [0, 0];
+      page.drawPage(embedded, { x: at[0], y: at[1], width: w, height: h, rotate: degrees(-r) });
+    }
+    return Buffer.from(await out.save());
   }
 
   return {
@@ -108,6 +133,15 @@ export function createStore({ dataDir, staticDir }) {
     async remove(id) {
       await this.get(id);
       await rm(dir(id), { recursive: true, force: true });
+    },
+    /** After a restart nothing is running: a form left "generating" is marked as interrupted. */
+    async recoverInterrupted() {
+      for (const f of await this.list()) {
+        if (f.status === "generating") {
+          const { model } = await this.get(f.id);
+          await this.updateMeta(f.id, { status: model ? "ready" : "error", error: "Création interrompue (redémarrage du serveur). Relancez-la." });
+        }
+      }
     },
     /** Ready forms the owner marked as examples, for the LLM prompt: [{ meta, model }]. */
     async examples(limit = 3) {

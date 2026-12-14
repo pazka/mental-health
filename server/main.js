@@ -30,12 +30,13 @@ try {
 }
 const sessions = createSessions({ hours: config.sessionHours });
 let generator = null;
+// a form left "generating" by a stop is marked as interrupted, with or without a key now
+await store.recoverInterrupted().catch((err) => log.warn("recover_failed", "could not check interrupted runs", errField(err)));
 if (config.anthropicKey) {
   // model generation (server/generate.js) runs only when the owner set ANTHROPIC_API_KEY
   try {
     const { createGenerator } = await import("./generate.js");
     generator = createGenerator({ config, store, log });
-    await generator.recover();
   } catch (err) {
     log.warn("llm_unavailable", "model generation is not available in this version", errField(err));
   }

@@ -9,6 +9,7 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 
+import { MAX_PAGE_B64 } from "../dist/geometry.js";
 import { validateModel } from "../dist/model.js";
 
 const MAX_PAGES = 12;
@@ -95,15 +96,21 @@ export function extractJson(text) {
   return JSON.parse(raw);
 }
 
-/** Checks what the browser sends: one image per page of the form, PNG, with sizes. */
+const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const MAGIC = { png: "iVBORw0KGgo", jpeg: "/9j/" }; // base64 of the PNG and JPEG signatures
+
+/** Checks what the browser sends: one PNG or JPEG per page of the form, in order, with sizes. */
 export function checkPages(pages, pageCount) {
   if (!Array.isArray(pages) || pages.length !== pageCount || pages.length > MAX_PAGES) return false;
   return pages.every(
     (p, i) =>
       p &&
       p.page === i &&
-      typeof p.png === "string" &&
-      /^[A-Za-z0-9+/]+=*$/.test(p.png.slice(0, 200)) &&
+      Object.hasOwn(MAGIC, p.type) &&
+      typeof p.data === "string" &&
+      p.data.length <= MAX_PAGE_B64 &&
+      p.data.startsWith(MAGIC[p.type]) &&
+      B64.test(p.data) &&
       [p.width, p.height, p.pageWidth, p.pageHeight].every((n) => typeof n === "number" && n > 0 && n < 10000),
   );
 }
@@ -129,7 +136,7 @@ export function createGenerator({ config, store, log, client = new Anthropic({ a
     }
     for (const p of pages) {
       content.push({ type: "text", text: `Page ${p.page} : image de ${p.width} × ${p.height} pixels.` });
-      content.push({ type: "image", source: { type: "base64", media_type: "image/png", data: p.png } });
+      content.push({ type: "image", source: { type: "base64", media_type: `image/${p.type}`, data: p.data } });
     }
     content.push({
       type: "text",
@@ -182,10 +189,18 @@ export function createGenerator({ config, store, log, client = new Anthropic({ a
     /** Starts the model step in the background; the form shows "generating" until it ends. */
     async start(id, { hint, pages }) {
       const { meta } = await store.get(id);
-      if (running.has(id)) throw Object.assign(new Error("already_running"), { status: 409 });
+      // one run at a time on the whole server: page images and Claude's answer stay in memory for
+      // the length of the call, and the container has 256 MB
+      if (running.size) throw Object.assign(new Error(running.has(id) ? "already_running" : "busy"), { status: 409 });
       if (!checkPages(pages, meta.pages)) throw Object.assign(new Error("bad_pages"), { status: 400 });
       running.add(id);
-      const next = await store.updateMeta(id, { status: "generating", error: undefined });
+      let next;
+      try {
+        next = await store.updateMeta(id, { status: "generating", error: undefined });
+      } catch (err) {
+        running.delete(id);
+        throw err;
+      }
       run(id, { hint, pages })
         .catch(async (err) => {
           log.warn("model_failed", "model step failed", { err_type: err?.constructor?.name, status: err?.status });
@@ -201,14 +216,9 @@ export function createGenerator({ config, store, log, client = new Anthropic({ a
         .finally(() => running.delete(id));
       return next;
     },
-    /** After a restart nothing is running: a form left "generating" is marked as interrupted. */
-    async recover() {
-      for (const f of await store.list()) {
-        if (f.status === "generating") {
-          const { model } = await store.get(f.id);
-          await store.updateMeta(f.id, { status: model ? "ready" : "error", error: "Création interrompue (redémarrage du serveur). Relancez-la." });
-        }
-      }
-    },
+    /** True while a run goes on: the route then refuses before reading a large body. */
+    busy: () => running.size > 0,
+    /** After a restart nothing is running (also done without a key: server/main.js). */
+    recover: () => store.recoverInterrupted(),
   };
 }

@@ -67,6 +67,7 @@ set; restoring = putting `forms/<id>/` folders back. The owner can also re-impor
 | `APP_DATA_DIR` | `/data` | The volume. |
 | `APP_MAX_UPLOAD_MB` | `25` | Largest upload (held in memory). |
 | `APP_MAX_IMPORT_MB` | `32` | Largest import pack (JSON with base64 PDFs). |
+| `APP_MAX_GENERATE_MB` | `16` | Largest set of page images sent for "Créer le modèle" (one run at a time on the server). |
 | `APP_SESSION_HOURS` | `12` | Login lifetime (sessions are in memory: a restart logs out). |
 | `APP_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (JSON lines). |
 

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 
 import { PDFDocument } from "../dist/vendor/pdf-lib.esm.min.js";
+import Anthropic from "@anthropic-ai/sdk";
+
 import { checkPages, createGenerator, extractJson, toPoints } from "../server/generate.js";
 import { createLogger } from "../server/log.js";
 import { createStore } from "../server/store.js";
@@ -29,7 +31,7 @@ async function newForm(pages = 1) {
   return store.create({ bytes: Buffer.from(await doc.save()), type: "application/pdf", title: "Synthétique" });
 }
 // pages drawn at twice the PDF size: 1 pixel = 0.5 point
-const pagesFor = (n) => Array.from({ length: n }, (_, i) => ({ page: i, png: PNG, width: 1200, height: 1600, pageWidth: 600, pageHeight: 800 }));
+const pagesFor = (n) => Array.from({ length: n }, (_, i) => ({ page: i, type: "png", data: PNG, width: 1200, height: 1600, pageWidth: 600, pageHeight: 800 }));
 
 /** A made-up two-question form, positions in pixels of 1200 px wide pages. */
 const PIXEL_MODEL = () => ({
@@ -76,7 +78,7 @@ test("toPoints: every position scaled by the page's points per pixel", () => {
   assert.deepEqual(m.scores[0].out[0], { page: 0, x: 450, y: 300 });
   // per page: a second page drawn at another size has its own factor
   const two = { ...PIXEL_MODEL(), fields: [{ key: "d", label: "D", page: 1, type: "comb", xs: [300, 330], y: 90 }] };
-  toPoints(two, [pagesFor(1)[0], { page: 1, png: PNG, width: 600, height: 800, pageWidth: 600, pageHeight: 800 }]);
+  toPoints(two, [pagesFor(1)[0], { page: 1, type: "png", data: PNG, width: 600, height: 800, pageWidth: 600, pageHeight: 800 }]);
   assert.deepEqual(two.fields[0].xs, [300, 330]);
   assert.equal(two.fields[0].y, 90);
 });
@@ -93,7 +95,13 @@ test("checkPages: one PNG per page, in order, with sane sizes", () => {
   assert.equal(checkPages(pagesFor(13), 13), false);
   assert.equal(checkPages("x", 1), false);
   assert.equal(checkPages([{ ...pagesFor(1)[0], page: 1 }], 1), false);
-  assert.equal(checkPages([{ ...pagesFor(1)[0], png: "<svg>" }], 1), false);
+  assert.equal(checkPages([{ ...pagesFor(1)[0], data: "<svg>" }], 1), false);
+  // JPEG accepted; the signature must match the type; base64 checked to the end; size capped
+  assert.equal(checkPages([{ ...pagesFor(1)[0], type: "jpeg", data: "/9j/4AAQSkZJRg==" }], 1), true);
+  assert.equal(checkPages([{ ...pagesFor(1)[0], type: "jpeg" }], 1), false);
+  assert.equal(checkPages([{ ...pagesFor(1)[0], type: "gif" }], 1), false);
+  assert.equal(checkPages([{ ...pagesFor(1)[0], data: PNG + "A".repeat(300) + "<script>" }], 1), false);
+  assert.equal(checkPages([{ ...pagesFor(1)[0], data: PNG.slice(0, -2) + "A".repeat(4_500_001) }], 1), false);
   assert.equal(checkPages([{ ...pagesFor(1)[0], width: 0 }], 1), false);
   assert.equal(checkPages([{ ...pagesFor(1)[0], height: "10" }], 1), false);
 });
@@ -113,7 +121,9 @@ test("a good first answer is saved in points; the request is the documented one"
   assert.deepEqual(p.thinking, { type: "adaptive" });
   assert.equal(p.fallbacks, "default");
   const content = p.messages[0].content;
-  assert.equal(content.filter((c) => c.type === "image").length, 1);
+  const images = content.filter((c) => c.type === "image");
+  assert.equal(images.length, 1);
+  assert.equal(images[0].source.media_type, "image/png");
   assert.match(content.at(-1).text, /deux questions/);
 });
 
@@ -202,10 +212,38 @@ test("network errors end in a short message, never the raw error", async () => {
   assert.match(done.error, /inattendue/);
 });
 
-test("recover: a form left generating by a restart is marked interrupted", async () => {
+test("an API error shows its status only", async () => {
+  const meta = await newForm();
+  const apiErr = new Anthropic.APIError(529, { type: "error", error: { type: "overloaded_error", message: "secret detail" } }, "secret detail", new Headers());
+  const gen = createGenerator({ config, store, log, client: fakeClient([apiErr]) });
+  await gen.start(meta.id, { pages: pagesFor(1) });
+  const { meta: done } = await settle(meta.id);
+  assert.equal(done.status, "error");
+  assert.equal(done.error, "Erreur de l'API (529).");
+});
+
+test("one run at a time on the whole server", async () => {
+  const a = await newForm();
+  const b = await newForm();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const client = { beta: { messages: { stream: () => ({ finalMessage: async () => { await gate; return answer(fence(PIXEL_MODEL())); } }) } } };
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(a.id, { pages: pagesFor(1) });
+  assert.equal(gen.busy(), true);
+  await assert.rejects(gen.start(b.id, { pages: pagesFor(1) }), (e) => e.status === 409 && e.message === "busy");
+  release();
+  await settle(a.id);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(gen.busy(), false);
+  await gen.start(b.id, { pages: pagesFor(1) });
+  assert.equal((await settle(b.id)).meta.status, "ready");
+});
+
+test("recover: a form left generating by a restart is marked interrupted (no key needed)", async () => {
   const meta = await newForm();
   await store.updateMeta(meta.id, { status: "generating" });
-  await createGenerator({ config, store, log, client: fakeClient([]) }).recover();
+  await store.recoverInterrupted();
   const { meta: after } = await store.get(meta.id);
   assert.equal(after.status, "error");
   assert.match(after.error, /interrompue/);
@@ -238,6 +276,14 @@ test("route: POST /generate answers 202, then 409 while running, 400 on bad page
     assert.equal(ok.status, 202);
     assert.equal((await ok.json()).status, "generating");
     assert.equal((await post(meta.id, JSON.stringify({ pages: pagesFor(1) }))).status, 409);
+    // another form: refused before its body is read (memory), even a body over the limit
+    const other = await newForm();
+    const busy = await post(other.id, "x".repeat(17 * 1024 * 1024));
+    assert.equal(busy.status, 409);
+    assert.equal((await busy.json()).error, "busy");
+    // loading a model during the run would be overwritten when it ends: refused
+    const put = await fetch(`${base}/api/forms/${meta.id}/model`, { method: "PUT", headers: { cookie, ...SAME }, body: JSON.stringify(PIXEL_MODEL()) });
+    assert.equal(put.status, 409);
     // without a session nothing is reachable
     assert.equal((await fetch(`${base}/api/forms/${meta.id}/generate`, { method: "POST", headers: SAME, body: "{}" })).status, 401);
     release();
