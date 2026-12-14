@@ -14,7 +14,7 @@ function positive(env, name, fallback) {
 /** The variables this server reads. The startup line lists the ones that are set, never their values. */
 export const CONFIG_NAMES = [
   "APP_PORT", "APP_HOST", "APP_STATIC_DIR", "APP_DATA_DIR", "APP_LOG_LEVEL", "LOG_LEVEL", "APP_VERSION",
-  "APP_PASSWORD_HASH", "APP_SESSION_HOURS", "APP_MAX_UPLOAD_MB", "ANTHROPIC_API_KEY", "APP_LLM_MODEL",
+  "APP_PASSWORD_HASH", "APP_SESSION_HOURS", "APP_MAX_UPLOAD_MB", "APP_MAX_IMPORT_MB", "ANTHROPIC_API_KEY", "APP_LLM_MODEL",
 ];
 
 export function configNamesSet(env = process.env) {
@@ -35,7 +35,10 @@ export function loadConfig(env = process.env) {
     version: env.APP_VERSION || "dev",
     passwordHash: hash,
     sessionHours: positive(env, "APP_SESSION_HOURS", 12),
-    maxUploadBytes: positive(env, "APP_MAX_UPLOAD_MB", 40) * 1024 * 1024,
+    // memory: the container has 256 MB; an upload is held in memory, then loaded by pdf-lib
+    maxUploadBytes: positive(env, "APP_MAX_UPLOAD_MB", "APP_MAX_IMPORT_MB", 25) * 1024 * 1024,
+    // an import pack is JSON with base64 PDFs: buffer + string + parsed copy + decoded PDFs
+    maxImportBytes: positive(env, "APP_MAX_IMPORT_MB", 32) * 1024 * 1024,
     anthropicKey: env.ANTHROPIC_API_KEY || "",
     llmModel: env.APP_LLM_MODEL || "claude-opus-5-5",
   };

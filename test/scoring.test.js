@@ -76,3 +76,24 @@ test("validateModel accepts a good model and names what is wrong in a bad one", 
   assert.ok(validateModel({}, 1).length > 0);
   assert.ok(validateModel(null, 1).length > 0);
 });
+
+test("validateModel refuses what would break the fill page or the PDF", () => {
+  const base = { ...MODEL, fields: [{ key: "nom", label: "Nom", page: 0, x: 10, y: 10 }] };
+  const cases = {
+    "score without label": { scores: [{ id: "s", items: "all", agg: "sum" }] },
+    "when without in": { scores: [{ id: "s", label: "S", items: "all", agg: "sum", when: { item: "a1" } }] },
+    "count without countPoints": { scores: [{ id: "s", label: "S", items: "all", agg: "count" }] },
+    "comment without position": { comment: { label: "Commentaire" } },
+    "choice without v": { scale: [{ label: "un" }, { label: "deux" }, { label: "trois" }, { label: "quatre" }] },
+    "field key with a quote": { fields: [{ key: 'a" onmouseover="x', label: "N", page: 0, x: 1, y: 1 }] },
+    "item id with markup": { groups: [{ title: "A", items: [item("<b>")] }] },
+    "free row without position": { groups: [{ title: "A", items: [item("a1", { free: true })] }] },
+    "specify without position": { groups: [{ title: "A", items: [item("a1", { specify: {} })] }] },
+    "out without y": { scores: [{ id: "s", label: "S", items: "all", agg: "sum", out: [{ page: 0, x: 1 }] }] },
+    "footer off the PDF": { footer: { page: 3, x: 1, y: 1 } },
+  };
+  assert.deepEqual(validateModel(base, 1), []);
+  for (const [name, patch] of Object.entries(cases)) {
+    assert.ok(validateModel({ ...base, ...patch }, 1).length > 0, name);
+  }
+});

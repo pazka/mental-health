@@ -142,6 +142,31 @@ test("login: wrong password refused, then a brake from the 5th failure", async (
   sessions.succeeded(); // reset the shared brake for the other tests
 });
 
+test("login: parallel guesses cannot slip past the brake", async () => {
+  const wrong = () => fetch(`${base}/api/login`, { method: "POST", headers: SAME, body: JSON.stringify({ password: "nope" }) });
+  const statuses = (await Promise.all(Array.from({ length: 30 }, wrong))).map((r) => r.status);
+  sessions.succeeded();
+  // one check at a time, and the brake counts each one: no more than the 5 free tries get through
+  assert.ok(statuses.filter((c) => c === 401).length <= 5, statuses.join(","));
+  assert.ok(statuses.includes(429), statuses.join(","));
+});
+
+test("malformed input is a 400, never a 500", async () => {
+  for (const body of ["null", "[]", '"x"', "{", '{"password":1}']) {
+    const res = await fetch(`${base}/api/login`, { method: "POST", headers: SAME, body });
+    assert.equal(res.status, 400, body);
+  }
+  const up = await authed("/api/forms", { method: "POST", headers: { "content-type": "application/pdf", "x-title": "%E0%A4%A" }, body: await syntheticPdf() });
+  assert.equal(up.status, 400);
+  for (const body of ["null", '{"forms":"ab"}', '{"forms":[{"pdf":null}]}', '{"forms":[]}', '{"forms":[{"pdf":"JVBERi0=","model":null}]}']) {
+    const res = await authed("/api/import", { method: "POST", body });
+    assert.equal(res.status, 400, body);
+  }
+  const { id } = await (await authed("/api/forms", { method: "POST", headers: { "content-type": "application/pdf" }, body: await syntheticPdf() })).json();
+  assert.equal((await authed(`/api/forms/${id}`, { method: "PATCH", body: "null" })).status, 400);
+  assert.equal((await authed(`/api/forms/${id}/model`, { method: "PUT", body: "null" })).status, 422);
+});
+
 test("a forged or expired cookie is not a session", async () => {
   const res = await get("/api/forms", { cookie: "mh_session=forged" });
   assert.equal(res.status, 401);

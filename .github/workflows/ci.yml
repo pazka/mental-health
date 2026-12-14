@@ -84,8 +84,14 @@ jobs:
           trap 'docker logs smoke 2>&1 | tail -n 40; docker inspect -f "{{json .State}}" smoke' ERR
           # no --user: the image itself must run as 10001 (a Dockerfile regression must show)
           test "$(docker image inspect --format '{{.Config.User}}' mental-health:scan)" = "10001:10001"
+          # a throwaway password, hashed by the image itself, so the smoke can run the logged-in
+          # write round-trip on /data under the real hardening (box contract rule 11)
+          SMOKE_PASSWORD="ci-smoke-$(openssl rand -hex 12)"
+          HASH=$(printf '%s' "$SMOKE_PASSWORD" | docker run --rm -i --network none --entrypoint /nodejs/bin/node mental-health:scan \
+            --input-type=module -e 'import { hashPassword } from "/app/server/auth.js"; let s = ""; for await (const c of process.stdin) s += c; console.log(await hashPassword(s));')
           docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges:true --pids-limit 64 --memory 256m -v mh-smoke-data:/data \
+            -e APP_PASSWORD_HASH="$HASH" \
             -p 127.0.0.1:8000:8000 mental-health:scan
           for i in $(seq 1 30); do
             [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy ] && break; sleep 2
@@ -93,6 +99,8 @@ jobs:
           test "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy
           # the exact argv hosh-deploy runs after every deploy (POST_DEPLOY)
           docker exec smoke /nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000
+          docker exec -e SMOKE_PASSWORD="$SMOKE_PASSWORD" smoke /nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000 | tee /tmp/smoke.log
+          grep -q '"check":"logged-in round-trip on /data","ok":true' /tmp/smoke.log
           curl -fsS http://127.0.0.1:8000/healthz
           docker logs smoke | tail -n 5
           docker rm -f smoke

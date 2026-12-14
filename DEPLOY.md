@@ -57,9 +57,16 @@ set; restoring = putting `forms/<id>/` folders back. The owner can also re-impor
 | `ANTHROPIC_API_KEY` | (none) | **Owner secret, optional.** Enables "Créer le modèle" (stage 2). Without it, models are loaded as JSON. |
 | `APP_LLM_MODEL` | `claude-opus-5-5` | Model used to read a form. |
 | `APP_DATA_DIR` | `/data` | The volume. |
-| `APP_MAX_UPLOAD_MB` | `40` | Largest upload. |
+| `APP_MAX_UPLOAD_MB` | `25` | Largest upload (held in memory). |
+| `APP_MAX_IMPORT_MB` | `32` | Largest import pack (JSON with base64 PDFs). |
 | `APP_SESSION_HOURS` | `12` | Login lifetime (sessions are in memory: a restart logs out). |
 | `APP_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (JSON lines). |
+
+**Login brake.** From the 5th wrong password, logins are refused for 5 s, doubling at each new failure
+(15 min at most); one password check runs at a time. The brake is global (one account), so someone
+hammering the login page can keep the owner out too. Way out: restart the container
+(`sudo docker restart mental-health` on the box, or Actions → deploy → current tag); it clears the
+brake and the sessions.
 
 ## 3. Capability checks
 All run by `/nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000` (`POST_DEPLOY`, and CI):

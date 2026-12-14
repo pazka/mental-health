@@ -264,13 +264,13 @@ function fieldInput(f, st) {
     return `<fieldset class="field choice"><legend>${esc(f.label)}</legend>${f.choices
       .map(
         (c) =>
-          `<label class="pill"><input type="radio" name="field:${f.key}" value="${esc(c.v)}" ${v === c.v ? "checked" : ""}><span>${esc(c.label)}</span></label>`,
+          `<label class="pill"><input type="radio" name="field:${esc(f.key)}" value="${esc(c.v)}" ${v === c.v ? "checked" : ""}><span>${esc(c.label)}</span></label>`,
       )
       .join("")}</fieldset>`;
   }
   const type = f.type === "date" || f.fmt === "ddmmyy" ? "date" : "text";
   const max = f.type === "comb" && f.fmt !== "ddmmyy" ? `maxlength="${f.xs.length}"` : "";
-  return `<label class="field"><span>${esc(f.label)}</span><input type="${type}" name="field:${f.key}" value="${esc(v)}" ${max} autocomplete="off"></label>`;
+  return `<label class="field"><span>${esc(f.label)}</span><input type="${type}" name="field:${esc(f.key)}" value="${esc(v)}" ${max} autocomplete="off"></label>`;
 }
 
 function itemBlock(spec, g, it, st, index) {

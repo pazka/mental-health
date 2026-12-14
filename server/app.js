@@ -99,6 +99,9 @@ function readBody(req, limit) {
   });
 }
 
+const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const bad = (what) => Object.assign(new Error(what), { status: 400 });
+
 const parseJson = (buf) => {
   try {
     return JSON.parse(buf.toString("utf8"));
@@ -108,6 +111,8 @@ const parseJson = (buf) => {
 };
 
 export function createApp({ config, staticFiles, log, store, sessions, generator, now = () => performance.now() }) {
+  let loginBusy = false;
+  const llm = () => !!generator?.enabled;
   const secureCookie = (req) => req.headers["x-forwarded-proto"] === "https";
 
   /** Same-origin check for every write: the browser sends Origin on POST/PUT/PATCH/DELETE. */
@@ -140,7 +145,7 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
       data_writable: dataWritable,
       forms,
       login_configured: !!config.passwordHash,
-      llm_configured: !!config.anthropicKey,
+      llm_configured: llm(),
       uptime_s: Math.round(process.uptime()),
     };
   }
@@ -149,18 +154,26 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
     const m = req.method;
     if (pathname === "/api/login" && m === "POST") {
       if (!config.passwordHash) return json(res, 503, { error: "login_not_configured" });
+      // one password check at a time: parallel guesses cannot slip past the brake while scrypt runs
       const wait = sessions.lockedFor();
-      if (wait) return json(res, 429, { error: "locked", retry_s: Math.ceil(wait / 1000) });
-      const { password } = parseJson(await readBody(req, 4096));
-      if (!(await verifyPassword(password, config.passwordHash))) {
-        sessions.failed();
-        log.warn("login_failed", "wrong password");
-        return json(res, 401, { error: "bad_password" });
+      if (wait || loginBusy) return json(res, 429, { error: "locked", retry_s: Math.max(1, Math.ceil(wait / 1000)) });
+      loginBusy = true;
+      try {
+        const body = parseJson(await readBody(req, 4096));
+        const password = isObj(body) && typeof body.password === "string" ? body.password : null;
+        if (password === null) return json(res, 400, { error: "bad_body" });
+        if (!(await verifyPassword(password, config.passwordHash))) {
+          sessions.failed();
+          log.warn("login_failed", "wrong password");
+          return json(res, 401, { error: "bad_password" });
+        }
+        sessions.succeeded();
+        res.setHeader("Set-Cookie", sessions.cookie(sessions.create(), secureCookie(req)));
+        log.info("login", "owner logged in");
+        return json(res, 200, { ok: true });
+      } finally {
+        loginBusy = false;
       }
-      sessions.succeeded();
-      res.setHeader("Set-Cookie", sessions.cookie(sessions.create(), secureCookie(req)));
-      log.info("login", "owner logged in");
-      return json(res, 200, { ok: true });
     }
     if (!authed) return json(res, 401, { error: "login_required" });
     if (pathname === "/api/logout" && m === "POST") {
@@ -168,25 +181,33 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
       res.setHeader("Set-Cookie", sessions.clearCookie(secureCookie(req)));
       return json(res, 200, { ok: true });
     }
-    if (pathname === "/api/session" && m === "GET") return json(res, 200, { ok: true, llm: !!config.anthropicKey });
+    if (pathname === "/api/session" && m === "GET") return json(res, 200, { ok: true, llm: llm() });
     if (pathname === "/api/forms" && m === "GET") return json(res, 200, { forms: await store.list() });
     if (pathname === "/api/forms" && m === "POST") {
       const type = String(req.headers["content-type"] || "").split(";")[0].trim();
       if (!UPLOAD_TYPES.has(type)) return json(res, 415, { error: "pdf_png_or_jpeg_only" });
-      const title = decodeURIComponent(String(req.headers["x-title"] || "")).slice(0, 200);
+      let title;
+      try {
+        title = decodeURIComponent(String(req.headers["x-title"] || "")).slice(0, 200);
+      } catch {
+        throw bad("bad_title");
+      }
       const meta = await store.create({ bytes: await readBody(req, config.maxUploadBytes), type, title });
       log.info("form_uploaded", "form uploaded", { pages: meta.pages, type });
       return json(res, 201, meta);
     }
     if (pathname === "/api/import" && m === "POST") {
       // a pack exported by an earlier install or prepared offline: { forms: [{ model, pdf (base64), example }] }
-      const pack = parseJson(await readBody(req, config.maxUploadBytes * 4));
+      const pack = parseJson(await readBody(req, config.maxImportBytes));
+      const list = isObj(pack) && Array.isArray(pack.forms) ? pack.forms : null;
+      if (!list || !list.length || list.length > 100) throw bad("bad_pack");
+      if (!list.every((f) => isObj(f) && typeof f.pdf === "string" && f.pdf.length && isObj(f.model))) throw bad("bad_pack");
       const created = [];
-      for (const f of pack.forms || []) {
-        const meta = await store.create({ bytes: Buffer.from(f.pdf, "base64"), type: "application/pdf", title: f.model?.title });
+      for (const f of list) {
+        const meta = await store.create({ bytes: Buffer.from(f.pdf, "base64"), type: "application/pdf", title: String(f.model.title ?? "").slice(0, 200) });
         try {
           await store.saveModel(meta.id, f.model);
-          await store.updateMeta(meta.id, { example: !!f.example });
+          await store.updateMeta(meta.id, { example: f.example === true });
         } catch (err) {
           await store.updateMeta(meta.id, { status: "error", error: (err.details || [err.message]).join("; ").slice(0, 500) });
         }
@@ -201,6 +222,7 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
     if (!sub && m === "GET") return json(res, 200, await store.get(id));
     if (!sub && m === "PATCH") {
       const body = parseJson(await readBody(req, 4096));
+      if (!isObj(body)) throw bad("bad_body");
       const patch = {};
       if (typeof body.example === "boolean") patch.example = body.example;
       if (typeof body.title === "string" && body.title.trim()) patch.title = body.title.trim().slice(0, 200);
@@ -221,9 +243,10 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
       return json(res, 200, meta);
     }
     if (sub === "generate" && m === "POST") {
-      if (!generator?.enabled) return json(res, 503, { error: "llm_not_configured" });
+      if (!llm()) return json(res, 503, { error: "llm_not_configured" });
       const raw = await readBody(req, 8192);
-      const { hint } = raw.length ? parseJson(raw) : {};
+      const body = raw.length ? parseJson(raw) : {};
+      const hint = isObj(body) ? body.hint : undefined;
       const meta = await generator.start(id, { hint: typeof hint === "string" ? hint.slice(0, 2000) : undefined });
       return json(res, 202, meta);
     }
