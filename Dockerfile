@@ -14,6 +14,10 @@ COPY server ./server
 COPY test ./test
 # build = public/ + pdf-lib (hash-checked) into dist/ + brotli/gzip twins; then the tests
 RUN npm run build && npm test && mkdir -p /data-empty/forms
+# What the server runs with: the Claude SDK and its dependencies only. pdf-lib and pdf.js are
+# devDependencies: the build copies them (hash-checked) into dist/vendor for the browser.
+WORKDIR /prod
+RUN cp /src/package.json /src/package-lock.json /src/.npmrc ./ && npm ci --omit=dev --omit=optional --no-audit
 
 FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:98f3e55809fbef854a14bbcfc7a83e70906ff818643b60ff1c997a1c9ff49ac9
 ARG VERSION=dev
@@ -26,6 +30,7 @@ LABEL org.opencontainers.image.title="mental-health" \
 ENV NODE_ENV=production APP_VERSION=${VERSION}
 COPY --from=build /src/server /app/server
 COPY --from=build /src/dist /app/dist
+COPY --from=build /prod/node_modules /app/node_modules
 # /data is the named volume (the owner's forms); created here so a fresh volume is owned by 10001
 COPY --from=build --chown=10001:10001 /data-empty /data
 USER 10001:10001

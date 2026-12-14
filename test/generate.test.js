@@ -1,0 +1,249 @@
+// The model step with a fake Claude client: no network, no real form (CLAUDE.md: synthetic forms only).
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+
+import { PDFDocument } from "../dist/vendor/pdf-lib.esm.min.js";
+import { checkPages, createGenerator, extractJson, toPoints } from "../server/generate.js";
+import { createLogger } from "../server/log.js";
+import { createStore } from "../server/store.js";
+
+let data;
+let store;
+const config = { llmModel: "claude-opus-5-5", anthropicKey: "" };
+const log = createLogger("error");
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+before(async () => {
+  data = await mkdtemp(join(tmpdir(), "mh-gen-"));
+  store = createStore({ dataDir: data, staticDir: new URL("../dist", import.meta.url).pathname });
+  await store.init();
+});
+after(() => rm(data, { recursive: true, force: true }));
+
+async function newForm(pages = 1) {
+  const doc = await PDFDocument.create();
+  for (let i = 0; i < pages; i++) doc.addPage([600, 800]);
+  return store.create({ bytes: Buffer.from(await doc.save()), type: "application/pdf", title: "Synthétique" });
+}
+// pages drawn at twice the PDF size: 1 pixel = 0.5 point
+const pagesFor = (n) => Array.from({ length: n }, (_, i) => ({ page: i, png: PNG, width: 1200, height: 1600, pageWidth: 600, pageHeight: 800 }));
+
+/** A made-up two-question form, positions in pixels of 1200 px wide pages. */
+const PIXEL_MODEL = () => ({
+  version: 1,
+  title: "Formulaire synthétique",
+  mark: "cross",
+  scale: [{ v: 0, label: "Non" }, { v: 1, label: "Oui" }],
+  fields: [{ key: "nom", label: "Nom", page: 0, x: 200, y: 100 }],
+  groups: [{ title: "Partie A", items: [
+    { id: "a1", n: 1, label: "Question un", page: 0, y: 400, opts: [{ x: 800 }, { x: 900 }] },
+    { id: "a2", n: 2, label: "Question deux", page: 0, y: 440, opts: [{ x: 800 }, { x: 900, y: 450 }] },
+  ] }],
+  scores: [{ id: "total", label: "Total", items: "all", agg: "sum", out: [{ page: 0, x: 900, y: 600 }] }],
+});
+
+const answer = (text, extra = {}) => ({ content: [{ type: "thinking", thinking: "" }, { type: "text", text }], stop_reason: "end_turn", model: "claude-opus-5-5", usage: { input_tokens: 10, output_tokens: 5 }, ...extra });
+const fence = (obj) => "Voici le modèle.\n```json\n" + JSON.stringify(obj) + "\n```";
+
+function fakeClient(replies) {
+  const calls = [];
+  return {
+    calls,
+    beta: { messages: { stream(params) {
+      calls.push(structuredClone(params));
+      const r = replies[Math.min(calls.length - 1, replies.length - 1)];
+      return { finalMessage: async () => (r instanceof Error ? Promise.reject(r) : r) };
+    } } },
+  };
+}
+async function settle(id) {
+  for (let i = 0; i < 200; i++) {
+    const { meta } = await store.get(id);
+    if (meta.status !== "generating") return store.get(id);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error("still generating");
+}
+
+test("toPoints: every position scaled by the page's points per pixel", () => {
+  const m = toPoints(PIXEL_MODEL(), pagesFor(1));
+  assert.deepEqual(m.fields[0], { key: "nom", label: "Nom", page: 0, x: 100, y: 50 });
+  assert.equal(m.groups[0].items[0].y, 200);
+  assert.deepEqual(m.groups[0].items[1].opts, [{ x: 400 }, { x: 450, y: 225 }]);
+  assert.deepEqual(m.scores[0].out[0], { page: 0, x: 450, y: 300 });
+  // per page: a second page drawn at another size has its own factor
+  const two = { ...PIXEL_MODEL(), fields: [{ key: "d", label: "D", page: 1, type: "comb", xs: [300, 330], y: 90 }] };
+  toPoints(two, [pagesFor(1)[0], { page: 1, png: PNG, width: 600, height: 800, pageWidth: 600, pageHeight: 800 }]);
+  assert.deepEqual(two.fields[0].xs, [300, 330]);
+  assert.equal(two.fields[0].y, 90);
+});
+
+test("extractJson: last fenced block, or the outer braces", () => {
+  assert.deepEqual(extractJson('a\n```json\n{"a":1}\n```\nb\n```json\n{"b":2}\n```'), { b: 2 });
+  assert.deepEqual(extractJson('Le modèle : {"c": {"d": 3}} voilà'), { c: { d: 3 } });
+  assert.throws(() => extractJson("pas de JSON"));
+});
+
+test("checkPages: one PNG per page, in order, with sane sizes", () => {
+  assert.equal(checkPages(pagesFor(2), 2), true);
+  assert.equal(checkPages(pagesFor(2), 3), false);
+  assert.equal(checkPages(pagesFor(13), 13), false);
+  assert.equal(checkPages("x", 1), false);
+  assert.equal(checkPages([{ ...pagesFor(1)[0], page: 1 }], 1), false);
+  assert.equal(checkPages([{ ...pagesFor(1)[0], png: "<svg>" }], 1), false);
+  assert.equal(checkPages([{ ...pagesFor(1)[0], width: 0 }], 1), false);
+  assert.equal(checkPages([{ ...pagesFor(1)[0], height: "10" }], 1), false);
+});
+
+test("a good first answer is saved in points; the request is the documented one", async () => {
+  const meta = await newForm();
+  const client = fakeClient([answer(fence(PIXEL_MODEL()))]);
+  const gen = createGenerator({ config, store, log, client });
+  const started = await gen.start(meta.id, { hint: "deux questions", pages: pagesFor(1) });
+  assert.equal(started.status, "generating");
+  const { meta: done, model } = await settle(meta.id);
+  assert.equal(done.status, "ready");
+  assert.equal(model.groups[0].items[0].opts[0].x, 400);
+  assert.equal(client.calls.length, 1);
+  const p = client.calls[0];
+  assert.equal(p.model, "claude-opus-5-5");
+  assert.deepEqual(p.thinking, { type: "adaptive" });
+  assert.equal(p.fallbacks, "default");
+  const content = p.messages[0].content;
+  assert.equal(content.filter((c) => c.type === "image").length, 1);
+  assert.match(content.at(-1).text, /deux questions/);
+});
+
+test("a model with problems gets one correction round, Claude's answer kept as is", async () => {
+  const meta = await newForm();
+  const broken = PIXEL_MODEL();
+  delete broken.groups;
+  const client = fakeClient([answer(fence(broken)), answer(fence(PIXEL_MODEL()))]);
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(meta.id, { pages: pagesFor(1) });
+  const { meta: done } = await settle(meta.id);
+  assert.equal(done.status, "ready");
+  assert.equal(client.calls.length, 2);
+  const second = client.calls[1].messages;
+  assert.equal(second.length, 3);
+  assert.equal(second[1].role, "assistant");
+  assert.equal(second[1].content[0].type, "thinking");
+  assert.match(second[2].content, /problèmes/);
+});
+
+test("two bad answers: the form shows the error, no model is saved", async () => {
+  const meta = await newForm();
+  const client = fakeClient([answer("rien d'utile")]);
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(meta.id, { pages: pagesFor(1) });
+  const { meta: done, model } = await settle(meta.id);
+  assert.equal(done.status, "error");
+  assert.match(done.error, /Modèle incomplet/);
+  assert.equal(model, null);
+  assert.equal(client.calls.length, 2);
+});
+
+test("refusal and max_tokens stop at once; an earlier model is kept", async () => {
+  const meta = await newForm();
+  const ok = createGenerator({ config, store, log, client: fakeClient([answer(fence(PIXEL_MODEL()))]) });
+  await ok.start(meta.id, { pages: pagesFor(1) });
+  await settle(meta.id);
+
+  for (const [stop, msg] of [["refusal", /refusé/], ["max_tokens", /trop longue/]]) {
+    const client = fakeClient([answer("", { stop_reason: stop })]);
+    const gen = createGenerator({ config, store, log, client });
+    await gen.start(meta.id, { pages: pagesFor(1) });
+    const { meta: done, model } = await settle(meta.id);
+    assert.equal(client.calls.length, 1);
+    assert.equal(done.status, "ready", "the earlier model stays usable");
+    assert.match(done.error, msg);
+    assert.ok(model);
+  }
+});
+
+test("examples: only ready forms marked as example, as JSON in points", async () => {
+  const ex = await newForm();
+  await store.saveModel(ex.id, toPoints(PIXEL_MODEL(), pagesFor(1)));
+  await store.updateMeta(ex.id, { example: true });
+  const meta = await newForm();
+  const client = fakeClient([answer(fence(PIXEL_MODEL()))]);
+  await createGenerator({ config, store, log, client }).start(meta.id, { pages: pagesFor(1) });
+  await settle(meta.id);
+  const texts = client.calls[0].messages[0].content.filter((c) => c.type === "text").map((c) => c.text);
+  assert.equal(texts.filter((t) => t.startsWith("Exemple")).length, 1);
+  assert.match(texts[0], /points PDF/);
+  await store.updateMeta(ex.id, { example: false });
+});
+
+test("start: 409 while running, 400 on pages that do not match the form", async () => {
+  const meta = await newForm(2);
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const client = { beta: { messages: { stream: () => ({ finalMessage: async () => { await gate; return answer(fence({ ...PIXEL_MODEL() })); } }) } } };
+  const gen = createGenerator({ config, store, log, client });
+  await assert.rejects(gen.start(meta.id, { pages: pagesFor(1) }), (e) => e.status === 400);
+  await gen.start(meta.id, { pages: pagesFor(2) });
+  await assert.rejects(gen.start(meta.id, { pages: pagesFor(2) }), (e) => e.status === 409);
+  release();
+  const { meta: done } = await settle(meta.id);
+  assert.equal(done.status, "ready");
+});
+
+test("network errors end in a short message, never the raw error", async () => {
+  const meta = await newForm();
+  const gen = createGenerator({ config, store, log, client: fakeClient([new Error("socket hang up")]) });
+  await gen.start(meta.id, { pages: pagesFor(1) });
+  const { meta: done } = await settle(meta.id);
+  assert.equal(done.status, "error");
+  assert.doesNotMatch(done.error, /socket/);
+  assert.match(done.error, /inattendue/);
+});
+
+test("recover: a form left generating by a restart is marked interrupted", async () => {
+  const meta = await newForm();
+  await store.updateMeta(meta.id, { status: "generating" });
+  await createGenerator({ config, store, log, client: fakeClient([]) }).recover();
+  const { meta: after } = await store.get(meta.id);
+  assert.equal(after.status, "error");
+  assert.match(after.error, /interrompue/);
+});
+
+test("route: POST /generate answers 202, then 409 while running, 400 on bad pages or body", async () => {
+  const { createServer } = await import("node:http");
+  const { createApp } = await import("../server/app.js");
+  const { createSessions, hashPassword } = await import("../server/auth.js");
+  const { loadConfig } = await import("../server/config.js");
+  const { loadStatic } = await import("../server/static.js");
+  const PASSWORD = "correct horse battery staple";
+  const cfg = loadConfig({ APP_STATIC_DIR: new URL("../dist", import.meta.url).pathname, APP_DATA_DIR: data, APP_VERSION: "test", APP_PASSWORD_HASH: await hashPassword(PASSWORD, { N: 1024 }) });
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const client = { beta: { messages: { stream: () => ({ finalMessage: async () => { await gate; return answer(fence(PIXEL_MODEL())); } }) } } };
+  const generator = createGenerator({ config, store, log, client });
+  const server = createServer(createApp({ config: cfg, staticFiles: await loadStatic(cfg.staticDir), log, store, sessions: createSessions({ hours: 1 }), generator }));
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const SAME = { "x-requested-with": "fetch" };
+    const login = await fetch(`${base}/api/login`, { method: "POST", headers: SAME, body: JSON.stringify({ password: PASSWORD }) });
+    const cookie = login.headers.get("set-cookie").split(";")[0];
+    const post = (id, body) => fetch(`${base}/api/forms/${id}/generate`, { method: "POST", headers: { cookie, ...SAME }, body });
+    const meta = await newForm();
+    assert.equal((await post(meta.id, "[]")).status, 400);
+    assert.equal((await post(meta.id, JSON.stringify({ pages: pagesFor(2) }))).status, 400);
+    const ok = await post(meta.id, JSON.stringify({ hint: "x".repeat(5000), pages: pagesFor(1) }));
+    assert.equal(ok.status, 202);
+    assert.equal((await ok.json()).status, "generating");
+    assert.equal((await post(meta.id, JSON.stringify({ pages: pagesFor(1) }))).status, 409);
+    // without a session nothing is reachable
+    assert.equal((await fetch(`${base}/api/forms/${meta.id}/generate`, { method: "POST", headers: SAME, body: "{}" })).status, 401);
+    release();
+    assert.equal((await settle(meta.id)).meta.status, "ready");
+  } finally {
+    release();
+    await new Promise((r) => server.close(r));
+  }
+});

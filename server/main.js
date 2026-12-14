@@ -31,10 +31,11 @@ try {
 const sessions = createSessions({ hours: config.sessionHours });
 let generator = null;
 if (config.anthropicKey) {
-  // stage 2 (model generation); until it ships, a key set early is simply not used
+  // model generation (server/generate.js) runs only when the owner set ANTHROPIC_API_KEY
   try {
     const { createGenerator } = await import("./generate.js");
     generator = createGenerator({ config, store, log });
+    await generator.recover();
   } catch (err) {
     log.warn("llm_unavailable", "model generation is not available in this version", errField(err));
   }

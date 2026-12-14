@@ -9,15 +9,22 @@ the page), fill it on screen, and download the original PDF with the answers and
   volume. The code is public; nothing sensitive is.
 - **The LLM is used for two things only:** reading an uploaded form to generate its model, and
   placing the values on the PDF. No interpretation of answers or scores.
-- The PDF is written in the browser with [pdf-lib](https://pdf-lib.js.org) (`public/fill.js`).
+- The PDF is written in the browser with [pdf-lib](https://pdf-lib.js.org) (`public/fill.js`); pages
+  are drawn in the browser with [pdf.js](https://mozilla.github.io/pdf.js/) (`public/pages.js`).
+- The model step (`server/generate.js`) uses the official Anthropic SDK: the browser draws each blank
+  page as an image at a size Claude reads without resizing, Claude answers the model with positions in
+  pixels, the server turns them into PDF points and checks the model (one correction round). Forms
+  marked as examples are sent as JSON to show the expected structure. Answers never reach it.
 
 Status:
 - in: login (one password, `scripts/set-password.sh`), forms stored on the `/data` volume
   (upload PDF/PNG/JPEG, load or export a model as JSON, import a pack, mark examples, delete), filling
   on screen with counts computed from the model's `scores` (`public/scoring.js`), PDF filled in the
   browser.
-- next: the LLM step (model generated from the uploaded form), an editor to fix positions, the
-  hosh.it hub easter egg.
+- in: the model step ("Créer le modèle", when the owner set `ANTHROPIC_API_KEY`), and the position
+  editor (each page with every mark; drag a mark, Shift + drag moves a whole row, arrow keys nudge;
+  "PDF d'essai" fills the form with sample answers to check the result).
+- next: the hosh.it hub easter egg (pazka/hosh-hub).
 
 Model format: `public/model.js` (validation) and `public/scoring.js` (counts). Page numbers count from 0,
 positions are PDF points from the top-left corner.

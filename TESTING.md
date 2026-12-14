@@ -19,3 +19,5 @@ Automated: `npm run build && npm test` (server, scoring, PDF filling) and `node 
 | 11 | Mark a form as an example, export its model, delete it | test/server.test.js, browser |
 | 12 | Counts: sum, mean (excluded answers), count, max, answered, reversed items, conditional scores | test/scoring.test.js |
 | 13 | Health: data volume writable, login/LLM configured flags | test/server.test.js, smoke |
+| 14 | Create a model with Claude: pages sent as images, positions turned into points, a bad answer gets one correction round, refusal / too long / API error / restart end with a message on the form (an earlier model is kept); one run at a time (409); bad pages refused (400); without a key the button is absent (503) | test/generate.test.js (fake client), CI smoke (the SDK loads in the hardened image) |
+| 15 | Position editor: every mark of the model on its page; drag, Shift + drag (whole row), arrow keys, x/y boxes; Save; "PDF d'essai" downloads the form filled with sample answers; leaving with unsaved changes asks first | browser |

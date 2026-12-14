@@ -109,10 +109,10 @@ export function createStore({ dataDir, staticDir }) {
       await this.get(id);
       await rm(dir(id), { recursive: true, force: true });
     },
-    /** Ready forms the owner marked as examples, for the LLM prompt: [{ meta, model, pdf }]. */
+    /** Ready forms the owner marked as examples, for the LLM prompt: [{ meta, model }]. */
     async examples(limit = 3) {
       const ready = (await this.list()).filter((m) => m.example && m.status === "ready").slice(0, limit);
-      return Promise.all(ready.map(async (m) => ({ ...(await this.get(m.id)), pdf: await this.source(m.id) })));
+      return Promise.all(ready.map((m) => this.get(m.id)));
     },
   };
 }

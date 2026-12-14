@@ -252,10 +252,11 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
     }
     if (sub === "generate" && m === "POST") {
       if (!llm()) return json(res, 503, { error: "llm_not_configured" });
-      const raw = await readBody(req, 8192);
-      const body = raw.length ? parseJson(raw) : {};
-      const hint = isObj(body) ? body.hint : undefined;
-      const meta = await generator.start(id, { hint: typeof hint === "string" ? hint.slice(0, 2000) : undefined });
+      // the page images drawn by the owner's browser (see public/pages.js): a few MB
+      const body = parseJson(await readBody(req, config.maxImportBytes));
+      if (!isObj(body)) throw bad("bad_body");
+      const hint = typeof body.hint === "string" ? body.hint.slice(0, 2000) : undefined;
+      const meta = await generator.start(id, { hint, pages: body.pages });
       return json(res, 202, meta);
     }
     return json(res, 405, { error: "method_not_allowed" });

@@ -13,7 +13,13 @@ owner's forms, and (stage 2, optional) an Anthropic API key (owner secret, outbo
   no secret": update it to "volume mental-health-data, owner secrets APP_PASSWORD_HASH (+ optional
   ANTHROPIC_API_KEY)" at the first install.
 - The volume `mental-health-data` (created by compose) in the box backup set.
-- New third-party dependency **pdf-lib 1.17.1** (MIT): approved by the owner on 2026-12-14.
+- Third-party dependencies, each approved by the owner on 2026-12-14:
+  - **pdf-lib 1.17.1** (MIT), browser only: copied hash-checked into `dist/vendor` at build time.
+  - **pdfjs-dist 6.5.438** (Apache-2.0), browser only, same way (the "preview and drag to fix" choice);
+    its optional native `@napi-rs/canvas` is never installed (`.npmrc` `omit=optional`).
+  - **@anthropic-ai/sdk 1.20.0** (MIT), server runtime, with its own dependencies: @babel/runtime,
+    @opentelemetry/api, @stablelib/base64, fast-sha256, json-schema-to-ts, standardwebhooks,
+    ts-algebra. Only these 8 packages are in the image (`/app/node_modules`, `npm ci --omit=dev`).
 
 ## 1. How releases go live
 Tag `vX.Y.Z` (or Actions → release) → build, tests, Trivy CRITICAL gate, hardened smoke → push
@@ -84,9 +90,9 @@ All run by `/nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000` (`POST_
 | Browser (manual, owner) | log in, open a form, fill it, download: DevTools shows no request outside the site and no answer sent |
 
 ## 4. What runs
-Image `ghcr.io/pazka/mental-health:vX.Y.Z` (distroless Node 26, uid 10001, ~50 MB), container :8000 →
+Image `ghcr.io/pazka/mental-health:vX.Y.Z` (distroless Node 26, uid 10001; the SDK adds about 37 MB), container :8000 →
 `127.0.0.1:9145`, route `mental-health@file` (resolver `le`, HSTS), volume `mental-health-data` at
 `/data`, Node permission model `--allow-fs-read=/app/,/data/ --allow-fs-write=/data/ --allow-net`.
-Outbound: none in stage 1; `api.anthropic.com` once stage 2 is on and the key is set (blank form +
-example models only, never answers). Answers never reach the server; client-side the CSP blocks
+Outbound: only `api.anthropic.com`, and only when the key is set and the owner presses "Créer le
+modèle" (images of the blank pages + example models, never answers). Without the key, none. Answers never reach the server; client-side the CSP blocks
 every other origin.
