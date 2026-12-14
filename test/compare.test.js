@@ -253,6 +253,12 @@ test("templates and printed places: the number printed, its order, every sign an
   assert.equal(sameScoreLabel("Écart -10", "Écart 10"), false);
   assert.equal(sameScoreLabel("Sous-score A", "Sous score A"), true);
   for (const s of ["↑", "≈", "%", "*", "?", "="]) assert.equal(sameScoreLabel(`Total ${s}`, "Total"), false, s);
+  for (const g of ["Score total : -{value} points", "Score total : −{value} points", "Score total : –{value} points", "Score total : — {value} points"]) {
+    assert.equal(sameTemplate(g, ref), false, g);
+  }
+  assert.equal(sameScoreLabel("Total –10", "Total 10"), false);
+  assert.equal(sameScoreLabel("Total (0–63)", "Total (0-63)"), true);
+  for (const s of ["↗", "⇑", "~", "‰", "!", "★", "✓"]) assert.equal(sameScoreLabel(`Total ${s}10`, "Total 10"), false, s);
 
   const answered = REF();
   answered.scores[0].out[0].format = "answered";
@@ -260,6 +266,12 @@ test("templates and printed places: the number printed, its order, every sign an
   const extra = REF();
   extra.scores[0].out.push({ page: 0, x: 300, y: 600 });
   assert.equal(compare(extra, REF()).pass, false, "an added printed place without a template");
+  const text = REF();
+  text.scores[0].out[0].format = "text";
+  text.scores[0].max = "6";
+  const six = REF();
+  six.scores[0].max = 6;
+  assert.equal(compare(text, six).pass, true, "format text prints the value; max 6 is \"6\"");
   const max = REF();
   max.scores[0].max = 99;
   assert.equal(compare(max, REF()).pass, false, "another maximum");

@@ -109,10 +109,13 @@ const JUDGEMENT = /(sever|gravit|grave|seuil|leger|legere|modere|normal|patholog
 const CANON = { moyenne: "moyen", globale: "global", generale: "general", totale: "total", totaux: "total", brute: "brut", scores: "score",
   cotee: "cotes", cotees: "cotes", cote: "cotes", reponse: "reponses", item: "items", question: "questions", notes: "note" };
 const SET_ASIDE = new Set("de des du d l la le les au aux en et score note".split(" "));
-const SIGN_FORMS = { "≦": "≤", "⩽": "≤", "≧": "≥", "⩾": "≥", "＜": "<", "＞": ">", "−": "-", "＝": "=", "％": "%" };
-/** Signs that change a meaning (comparison, minus, percent, arrows…), in order; a hyphen only before a digit. */
+const SIGN_FORMS = { "≦": "≤", "⩽": "≤", "≧": "≥", "⩾": "≥", "＜": "<", "＞": ">", "−": "-", "–": "-", "—": "-", "＝": "=", "％": "%", "～": "~" };
+/**
+ * Signs that change a meaning (comparison, minus, percent, arrows, approximations, marks…), in order.
+ * A dash counts only before a number or a placeholder, so "Sous-score" has none.
+ */
 function signsOf(text) {
-  return (text.match(/[<>≤≥⩽⩾≦≧＜＞=＝≈±%％↑↓*?+]|[-−](?=\s*\d)/g) || []).map((c) => SIGN_FORMS[c] ?? c).join("");
+  return (text.match(/[<>≤≥⩽⩾≦≧＜＞=＝≈~～±%％‰↑↓↗↘⇑⇓*?!+★✓✔✗✘]|[-−–—](?=\s*[\d{])/g) || []).map((c) => SIGN_FORMS[c] ?? c).join("");
 }
 function nameKey(s) {
   const raw = String(s ?? "");
@@ -123,7 +126,7 @@ function nameKey(s) {
     .filter(Boolean)
     .map((w) => CANON[w] ?? w)
     .filter((w) => !SET_ASIDE.has(w));
-  return { words: [...new Set(key)].sort().join(" "), holders, signs: signsOf(text) };
+  return { words: [...new Set(key)].sort().join(" "), holders, signs: signsOf(raw) };
 }
 const same = (a, b) => a.words === b.words && a.holders === b.holders && a.signs === b.signs;
 export function sameScoreLabel(gen, ref) {
@@ -139,7 +142,7 @@ export function sameTemplate(gen, ref) {
 export function printedAs(o) {
   if (!o) return "";
   if (o.template) return o.template;
-  return o.format === "answered" ? "{answered}" : o.format === "text" ? "{text}" : "{value}";
+  return o.format === "answered" ? "{answered}" : "{value}"; // "text" prints the value too (scoring.js)
 }
 
 /** A small seeded generator, so a run can be repeated exactly. */
@@ -318,7 +321,7 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
     const tplOk = Array.from({ length: n }, (_, i) => sameTemplate(printedAs(gs.out?.[i]), printedAs(rs.out?.[i]))).every(Boolean);
     if (!tplOk) return { score: rs.id, ok: false, why: "template" };
     // how the number is shown: "value / max" and the rounding of means
-    if ((gs.max ?? null) !== (rs.max ?? null)) return { score: rs.id, ok: false, why: "max" };
+    if (String(gs.max ?? "") !== String(rs.max ?? "")) return { score: rs.id, ok: false, why: "max" };
     if (rs.agg === "mean" && (gs.decimals ?? 2) !== (rs.decimals ?? 2)) return { score: rs.id, ok: false, why: "decimals" };
     return { score: rs.id, ok: true };
   });
