@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL \
-            --security-opt no-new-privileges:true --pids-limit 64 --memory 128m mental-health:scan
+            --security-opt no-new-privileges:true --pids-limit 64 --memory 256m -v mh-smoke-data:/data mental-health:scan
           for i in $(seq 1 30); do
             [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy ] && break; sleep 2
           done

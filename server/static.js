@@ -29,7 +29,9 @@ const TYPES = {
 };
 
 // Nothing is content-hashed in this app (plain ES modules, no bundler): every file revalidates
-// after an hour, index.html at once. The vendored pdf-lib is pinned, so it may be cached longer.
+// after an hour, HTML pages at once (the same URL is the login page or the app, by session). The
+// vendored pdf-lib is pinned, so it may be cached longer. Everything is private: the app is behind
+// a login, so no shared cache may keep it.
 const HASHED = /^\/vendor\//;
 
 export async function loadStatic(root) {
@@ -58,11 +60,11 @@ export async function loadStatic(root) {
         type: TYPES[ext],
         etag: `"${createHash("sha1").update(`${url}:${s.size}:${s.mtimeMs}`).digest("hex").slice(0, 16)}"`,
         cache:
-          url === "/index.html"
-            ? "no-cache"
+          ext === ".html"
+            ? "private, no-cache"
             : HASHED.test(url)
-              ? "public, max-age=31536000, immutable"
-              : "public, max-age=3600",
+              ? "private, max-age=31536000, immutable"
+              : "private, max-age=3600",
         variants,
       });
     }
@@ -91,7 +93,7 @@ export function serveStatic(files, req, res, pathname, onError = () => {}) {
     "Content-Type": file.type,
     "Cache-Control": file.cache,
     ETag: etag,
-    Vary: "Accept-Encoding",
+    Vary: "Accept-Encoding, Cookie",
   };
   if (req.headers["if-none-match"] === etag) {
     res.writeHead(304, headers);

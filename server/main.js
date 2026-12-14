@@ -1,8 +1,9 @@
-/** mental-health static server: `node server/main.js` (container: /app/server/main.js). */
+/** mental-health server: `node server/main.js` (container: /app/server/main.js). */
 
 import { createServer } from "node:http";
 
 import { createApp } from "./app.js";
+import { createSessions } from "./auth.js";
 import { configNamesSet, loadConfig } from "./config.js";
 import { createLogger, errField } from "./log.js";
 import { loadStatic } from "./static.js";
@@ -18,7 +19,28 @@ try {
   process.exit(1);
 }
 
-const server = createServer(createApp({ config, staticFiles, log }));
+// the store imports dist/model.js: load it only once the built front-end is known to be there
+const { createStore } = await import("./store.js");
+const store = createStore({ dataDir: config.dataDir, staticDir: config.staticDir });
+try {
+  await store.init();
+} catch (err) {
+  log.error("startup_failed", "the data directory is not writable", errField(err));
+  process.exit(1);
+}
+const sessions = createSessions({ hours: config.sessionHours });
+let generator = null;
+if (config.anthropicKey) {
+  // stage 2 (model generation); until it ships, a key set early is simply not used
+  try {
+    const { createGenerator } = await import("./generate.js");
+    generator = createGenerator({ config, store, log });
+  } catch (err) {
+    log.warn("llm_unavailable", "model generation is not available in this version", errField(err));
+  }
+}
+
+const server = createServer(createApp({ config, staticFiles, log, store, sessions, generator }));
 server.requestTimeout = 60 * 1000;
 server.headersTimeout = 20 * 1000;
 server.keepAliveTimeout = 65 * 1000;
@@ -26,8 +48,9 @@ server.keepAliveTimeout = 65 * 1000;
 server.listen(config.port, config.host, () =>
   log.info("startup", "listening", {
     port: config.port,
-    // no data directory: nothing is stored server-side (CLAUDE.md, product rules)
-    data_dir: "none",
+    data_dir: config.dataDir,
+    login_configured: !!config.passwordHash,
+    llm_configured: !!config.anthropicKey,
     static_files: staticFiles.size,
     log_level: config.logLevel,
     config: configNamesSet(),

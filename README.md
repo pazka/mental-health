@@ -11,11 +11,21 @@ the page), fill it on screen, and download the original PDF with the answers and
   placing the values on the PDF. No interpretation of answers or scores.
 - The PDF is written in the browser with [pdf-lib](https://pdf-lib.js.org) (`public/fill.js`).
 
-Status: hosh.it box scaffolding (static server, CI, release, deploy) and the PDF filler are in.
-Login, uploads, the LLM step and the form editor come next.
+Status:
+- in: login (one password, `scripts/set-password.sh`), forms stored on the `/data` volume
+  (upload PDF/PNG/JPEG, load or export a model as JSON, import a pack, mark examples, delete), filling
+  on screen with counts computed from the model's `scores` (`public/scoring.js`), PDF filled in the
+  browser.
+- next: the LLM step (model generated from the uploaded form), an editor to fix positions, the
+  hosh.it hub easter egg.
+
+Model format: `public/model.js` (validation) and `public/scoring.js` (counts). Page numbers count from 0,
+positions are PDF points from the top-left corner.
 
 ```sh
-npm ci && npm run build && npm test && npm start   # http://localhost:8000
+npm ci && npm run build && npm test
+# local run: a data folder and a password hash
+APP_DATA_DIR=./tmp-data APP_PASSWORD_HASH="$(node -e 'import("./server/auth.js").then(async m=>console.log(await m.hashPassword(process.argv[1])))' 'a-long-password')" npm start   # http://localhost:8000
 ```
 
 Deployment: [DEPLOY.md](DEPLOY.md). Box rules: [docs/BOX-CONTRACT.md](docs/BOX-CONTRACT.md).

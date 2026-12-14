@@ -1,5 +1,5 @@
-/** Environment-only configuration (box contract rule 6). The server holds no
- *  state and no secret: every value has a default that works on the box. */
+/** Environment-only configuration (box contract rule 6). Secrets (the password hash and the
+ *  Anthropic key) come from the owner-written env file; every other value has a box default. */
 
 import { fileURLToPath } from "node:url";
 
@@ -12,18 +12,31 @@ function positive(env, name, fallback) {
 }
 
 /** The variables this server reads. The startup line lists the ones that are set, never their values. */
-export const CONFIG_NAMES = ["APP_PORT", "APP_HOST", "APP_STATIC_DIR", "APP_LOG_LEVEL", "LOG_LEVEL", "APP_VERSION"];
+export const CONFIG_NAMES = [
+  "APP_PORT", "APP_HOST", "APP_STATIC_DIR", "APP_DATA_DIR", "APP_LOG_LEVEL", "LOG_LEVEL", "APP_VERSION",
+  "APP_PASSWORD_HASH", "APP_SESSION_HOURS", "APP_MAX_UPLOAD_MB", "ANTHROPIC_API_KEY", "APP_LLM_MODEL",
+];
 
 export function configNamesSet(env = process.env) {
   return CONFIG_NAMES.filter((n) => env[n] !== undefined && env[n] !== "");
 }
 
 export function loadConfig(env = process.env) {
+  const hash = env.APP_PASSWORD_HASH || "";
+  if (hash && !/^scrypt\$\d+\$\d+\$\d+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$/.test(hash)) {
+    throw new Error("APP_PASSWORD_HASH is not a scrypt hash (run scripts/set-password.sh)");
+  }
   return {
     port: positive(env, "APP_PORT", 8000),
     host: env.APP_HOST || "0.0.0.0",
     staticDir: env.APP_STATIC_DIR || fileURLToPath(new URL("../dist", import.meta.url)),
+    dataDir: env.APP_DATA_DIR || "/data",
     logLevel: env.APP_LOG_LEVEL || env.LOG_LEVEL || "info",
     version: env.APP_VERSION || "dev",
+    passwordHash: hash,
+    sessionHours: positive(env, "APP_SESSION_HOURS", 12),
+    maxUploadBytes: positive(env, "APP_MAX_UPLOAD_MB", 40) * 1024 * 1024,
+    anthropicKey: env.ANTHROPIC_API_KEY || "",
+    llmModel: env.APP_LLM_MODEL || "claude-opus-5-5",
   };
 }
