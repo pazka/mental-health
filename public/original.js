@@ -26,6 +26,8 @@ export function mountOriginal({ title, sourceUrl, loadSource }) {
   let drawing = null;
   let opener = null;
   let flash = null;
+  // where a page starts inside the scrolling box (offsetTop counts from the panel, header included)
+  const top = (wrap) => wrap.offsetTop - box.offsetTop - 8;
 
   async function draw() {
     const doc = await openPdf(await loadSource());
@@ -53,22 +55,34 @@ export function mountOriginal({ title, sourceUrl, loadSource }) {
     }
   }
 
-  function close() {
+  // below 1100 px the panel covers the page: the page behind is inert (no Tab into it)
+  const narrow = matchMedia("(max-width: 1099px)");
+  const behind = () => document.querySelector("main");
+  const onKey = (e) => {
+    if (e.key === "Escape" && !panel.hidden) close();
+  };
+  function reset() {
     panel.hidden = true;
     document.body.classList.remove("with-original");
+    const main = behind();
+    if (main) main.inert = false;
+    document.removeEventListener("keydown", onKey);
+  }
+  function close() {
+    reset();
     opener?.focus({ preventScroll: true });
   }
   closeBtn.addEventListener("click", close);
-  panel.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") close();
-  });
 
   return {
     /** Opens the panel; with a page (0-based) and a line (PDF points from the top), shows that line. */
     async open(page, y) {
-      opener = document.activeElement;
+      if (panel.hidden) opener = document.activeElement;
       panel.hidden = false;
       document.body.classList.add("with-original");
+      document.addEventListener("keydown", onKey);
+      const main = behind();
+      if (main) main.inert = narrow.matches;
       closeBtn.focus({ preventScroll: true });
       try {
         pages ??= await (drawing ??= draw());
@@ -88,12 +102,15 @@ export function mountOriginal({ title, sourceUrl, loadSource }) {
         flash.style.height = `${h}px`;
         flash.style.top = `${Math.max(y * target.scale - h / 2, 0)}px`;
         target.wrap.append(flash);
-        box.scrollTo({ top: target.wrap.offsetTop + Math.max(y * target.scale - box.clientHeight / 3, 0), behavior: "smooth" });
+        box.scrollTo({ top: top(target.wrap) + Math.max(y * target.scale - box.clientHeight / 3, 0), behavior: "smooth" });
       } else {
-        box.scrollTo({ top: target.wrap.offsetTop, behavior: "smooth" });
+        box.scrollTo({ top: top(target.wrap), behavior: "smooth" });
       }
     },
     close,
-    destroy: () => panel.remove(),
+    destroy: () => {
+      reset();
+      panel.remove();
+    },
   };
 }

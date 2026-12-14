@@ -12,7 +12,7 @@
  * Dataset (never in the repository): <data>/<form>/blank.pdf (or .png/.jpg) and reference.json,
  * optional hint.txt. Reports go to <data>/reports/<time>/ (report.json, report.md, <form>.model.json).
  */
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -42,8 +42,12 @@ if (!args.data) {
   console.error("usage: node eval/run.mjs --data <dataset dir> [--only a,b] [--examples n] [--concurrency n] [--reference-only]");
   process.exit(2);
 }
-const dataDir = resolve(args.data);
-if (`${dataDir}/`.startsWith(root)) {
+const dataDir = await realpath(resolve(args.data)).catch(() => {
+  console.error(`dataset folder not found: ${args.data}`);
+  process.exit(2);
+});
+const realRoot = await realpath(root);
+if (`${dataDir}/`.toLowerCase().startsWith(`${realRoot}/`.toLowerCase())) {
   console.error("the dataset must stay outside the repository (CLAUDE.md: never commit a form)");
   process.exit(2);
 }
@@ -61,7 +65,12 @@ for (const ent of (await readdir(dataDir, { withFileTypes: true })).sort((a, b) 
     slug: ent.name,
     blank: join(dir, blank),
     type: { ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg" }[extname(blank).toLowerCase()],
-    reference: JSON.parse(await readFile(join(dir, "reference.json"), "utf8")),
+    reference: await readFile(join(dir, "reference.json"), "utf8")
+      .then(JSON.parse)
+      .catch((err) => {
+        console.error(`${ent.name}/reference.json is not valid JSON: ${err.message}`);
+        process.exit(2);
+      }),
     hint: files.includes("hint.txt") ? (await readFile(join(dir, "hint.txt"), "utf8")).trim() : undefined,
   });
 }
@@ -80,9 +89,16 @@ await mkdir(outDir, { recursive: true });
 if (args["reference-only"]) {
   const rows = [];
   for (const f of chosen) {
-    const store = createStore({ dataDir: await mkdtemp(join(tmpdir(), "mh-eval-")), staticDir: dist });
+    // a throwaway store, removed at once: it holds a copy of the form
+    const tmp = await mkdtemp(join(tmpdir(), "mh-eval-"));
+    const store = createStore({ dataDir: tmp, staticDir: dist });
     await store.init();
-    const meta = await store.create({ bytes: await readFile(f.blank), type: f.type });
+    let meta;
+    try {
+      meta = await store.create({ bytes: await readFile(f.blank), type: f.type });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
     const problems = validateModel(f.reference, meta.pages);
     const self = compare(f.reference, f.reference, { runs: 10 });
     rows.push({ form: f.slug, pages: meta.pages, valid: !problems.length, problems: problems.slice(0, 5), selfCompare: self.pass });
@@ -224,14 +240,14 @@ const lines = [
   "",
   `Model ${args["dry-run"] ? "dry run (reference answered back)" : config.llmModel}, ${nExamples} example form(s), ${args.runs} answer sets per form. Pass marks: ${Object.entries(THRESHOLDS)
     .map(([k, v]) => `${k} ≥ ${pct(v)}`)
-    .join(", ")}; positions within 6 pt.`,
+    .join(", ")}; positions within 6 pt; no total the reference does not have.`,
   "",
-  "| Form | Result | Structure | Wording | Choices | Totals | Positions | Median distance | Rounds | Tokens in/out | Time |",
-  "|---|---|---|---|---|---|---|---|---|---|---|",
+  "| Form | Result | Structure | Wording | Choices | Totals | Positions | Fields | Total places | Extra totals | Median distance | Rounds | Tokens in/out | Time |",
+  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   ...results.map((r) =>
     r.error
-      ? `| ${r.form} | error: ${r.error.slice(0, 80)} | | | | | | | | | ${r.seconds ?? ""} s |`
-      : `| ${r.form} | ${r.pass ? "pass" : "**fail**"} | ${r.metrics.structure ? "ok" : `**${r.structure.questions[0]}/${r.structure.questions[1]} q, mark ${r.structure.mark ? "ok" : "differs"}**`} | ${pct(r.metrics.wording)} | ${pct(r.metrics.choices)} | ${pct(r.metrics.totals)} | ${pct(r.metrics.positions)} | ${r.metrics.positionMedianPt ?? "–"} pt | ${r.rounds ?? ""} | ${r.tokensIn ?? ""}/${r.tokensOut ?? ""} | ${r.seconds} s |`,
+      ? `| ${r.form} | error: ${r.error.slice(0, 80)} | | | | | | | | | | | | ${r.seconds ?? ""} s |`
+      : `| ${r.form} | ${r.pass ? "pass" : "**fail**"} | ${r.metrics.structure ? "ok" : `**${r.structure.questions[0]}/${r.structure.questions[1]} q, mark ${r.structure.mark ? "ok" : "differs"}**`} | ${pct(r.metrics.wording)} | ${pct(r.metrics.choices)} | ${pct(r.metrics.totals)} | ${pct(r.metrics.positions)} | ${pct(r.metrics.fields)} | ${pct(r.metrics.outputs)} | ${r.metrics.extraScores ? `**${r.scores.extra.join(", ")}**` : "none"} | ${r.metrics.positionMedianPt ?? "–"} pt | ${r.rounds ?? ""} | ${r.tokensIn ?? ""}/${r.tokensOut ?? ""} | ${r.seconds} s |`,
   ),
   "",
   `Passed: ${results.filter((r) => r.pass).length} / ${results.length}.`,

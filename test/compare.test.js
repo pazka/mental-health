@@ -14,8 +14,12 @@ const REF = () => ({
     { id: "a2", n: 2, label: "J’arrose les plantes du balcon.", page: 0, y: 130, opts: [{ x: 400 }, { x: 440 }, { x: 480 }] },
     { id: "a3", n: 3, label: "Je lis le journal au petit déjeuner.", page: 0, y: 160, opts: [{ x: 400 }, { x: 440 }, { x: 480 }] },
   ] }],
+  fields: [
+    { key: "nom", label: "Nom", page: 0, x: 80, y: 40 },
+    { key: "date", label: "Date", page: 0, type: "comb", xs: [300, 312, 324], y: 40 },
+  ],
   scores: [
-    { id: "total", label: "Total", items: "all", agg: "sum", itemPoints: { a3: { 0: 2, 1: 1, 2: 0 } } },
+    { id: "total", label: "Total", items: "all", agg: "sum", itemPoints: { a3: { 0: 2, 1: 1, 2: 0 } }, out: [{ page: 0, x: 480, y: 200 }] },
     { id: "nb", label: "Réponses", items: "all", agg: "answered" },
   ],
 });
@@ -95,4 +99,64 @@ test("another mark type: structure fails", () => {
   const r = compare({ ...REF(), mark: "circle" }, REF());
   assert.equal(r.metrics.structure, 0);
   assert.equal(r.pass, false);
+});
+
+test("a question moved to another page at the same x and y: positions fail", () => {
+  const g = REF();
+  g.groups[0].items[0].page = 1;
+  const r = compare(g, REF());
+  assert.ok(r.metrics.positions < 0.9);
+  assert.equal(r.pass, false);
+});
+
+test("header fields removed, or written elsewhere: fields fail", () => {
+  const none = REF();
+  delete none.fields;
+  assert.equal(compare(none, REF()).metrics.fields, 0);
+  const moved = REF();
+  moved.fields[1].xs = [300, 330, 360];
+  const r = compare(moved, REF());
+  assert.equal(r.metrics.fields, 0.5);
+  assert.equal(r.pass, false);
+  assert.deepEqual(r.fields.map((f) => f.ok), [true, false]);
+});
+
+test("a total written 500 pt away on the PDF: outputs fail", () => {
+  const g = REF();
+  g.scores[0].out[0].y += 500;
+  const r = compare(g, REF());
+  assert.equal(r.metrics.outputs, 0);
+  assert.equal(r.pass, false);
+});
+
+test("multi-choice dropped: choices fail", () => {
+  const ref = REF();
+  ref.groups[0].items[0].multi = true;
+  const r = compare(REF(), ref);
+  assert.ok(r.metrics.choices < 0.95);
+});
+
+test("an invented total (not on the paper form) fails, even next to correct ones", () => {
+  const g = REF();
+  g.scores.push({ id: "sev", label: "Sévérité", items: "all", agg: "max" });
+  const r = compare(g, REF());
+  assert.equal(r.metrics.extraScores, 1);
+  assert.deepEqual(r.scores.extra, ["Sévérité"]);
+  assert.equal(r.pass, false);
+});
+
+test("a total with another name is still the same total; totals are paired one to one", () => {
+  const g = REF();
+  g.scores = [{ ...g.scores[0], id: "t", label: "Score total" }, { ...g.scores[1], id: "n", label: "Nombre de réponses" }];
+  const r = compare(g, REF());
+  assert.deepEqual(r.scores.matched, ["t", "n"]);
+  assert.equal(r.metrics.totals, 1);
+  assert.equal(r.pass, true, JSON.stringify(r.metrics));
+});
+
+test("a field key written on two pages is paired once per page", () => {
+  const ref = REF();
+  ref.fields.push({ key: "nom", label: "Nom", page: 1, x: 80, y: 40 });
+  const r = compare(structuredClone(ref), ref);
+  assert.equal(r.metrics.fields, 1);
 });

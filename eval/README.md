@@ -10,9 +10,12 @@ validation and the correction round) and compares the model Claude writes with t
 |---|---|---|
 | structure | mark type (cross / circle / text) and number of questions | exact |
 | wording | each reference question matched to the generated one with the closest text; text ≥ 90 % the same | 90 % of questions |
-| choices | same choice values and labels, same order | 95 % of questions |
+| choices | same choice values and labels, same order, same single / multiple choice | 95 % of questions |
 | totals | 50 random answer sets (by choice position) on both models: every total equal | 95 % of sets |
-| positions | each answer mark within 6 pt of the reference mark | 90 % of marks |
+| positions | each answer mark within 6 pt of the reference mark, on the same page | 90 % of marks |
+| fields | header fields: same key (or label), same kind, every box within 6 pt | 90 % of fields |
+| total places | where each total is written on the PDF, within 6 pt | 90 % |
+| extra totals | totals the reference does not have (an invented severity, a threshold…) | none |
 
 Counts and totals only: the evals compare numbers, never any interpretation (CLAUDE.md).
 
@@ -24,6 +27,10 @@ One folder per form: `blank.pdf` (or `.png` / `.jpg`), `reference.json` (a model
 distances, every total that differed) and each generated model.
 
 ## Running
+The pages are drawn by pdf.js in Chromium, as in the app, through Playwright. Playwright is not a
+dependency of this project (adding one is the owner's call): use an installation that has it, such
+as the cloud development environment, or `npm i --no-save playwright` in a local clone.
+
 ```sh
 npm ci && npm run build
 node eval/run.mjs --data <dataset> --reference-only        # the dataset is sound (no API call)

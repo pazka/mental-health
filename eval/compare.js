@@ -8,7 +8,11 @@
  *   wording     each reference question matched to the generated one whose text is closest
  *   choices     same choice values and labels, in the same order
  *   totals      both models answered the same way (random answers, by choice position): equal totals
- *   positions   distance in points between each answer mark and the reference one
+ *   positions   distance in points between each answer mark and the reference one (another page
+ *               counts as missed)
+ *   fields      header fields: same key or label, same kind, written at the same place
+ *   outputs     where each total is written on the PDF
+ *   extraScores totals the reference does not have (an invented severity, a threshold…): must be 0
  */
 import { computeScore } from "../public/scoring.js";
 
@@ -66,6 +70,28 @@ export function matchItems(gen, ref) {
   return ref.map((_, r) => byRef.get(r) ?? null);
 }
 
+/**
+ * Totals paired one to one: closest labels first; what is left is paired in order (a total called
+ * "Score total" where the reference says "Total" is still the same total when it is the only one).
+ */
+export function matchScores(gen, ref) {
+  const out = ref.map(() => null);
+  const used = new Set();
+  const pairs = [];
+  ref.forEach((rs, r) => gen.forEach((gs, g) => pairs.push({ r, g, s: Math.max(similarity(gs.label, rs.label), gs.id === rs.id ? 1 : 0) })));
+  pairs.sort((a, b) => b.s - a.s);
+  for (const p of pairs) {
+    if (p.s < 0.5 || out[p.r] || used.has(p.g)) continue;
+    out[p.r] = gen[p.g];
+    used.add(p.g);
+  }
+  const leftG = gen.filter((_, g) => !used.has(g));
+  out.forEach((m, r) => {
+    if (!m && leftG.length) out[r] = leftG.shift();
+  });
+  return out;
+}
+
 /** A small seeded generator, so a run can be repeated exactly. */
 function rng(seed) {
   let s = seed >>> 0 || 1;
@@ -92,6 +118,8 @@ export const THRESHOLDS = {
   choices: 0.95, // share of questions with the same choices
   totals: 0.95, // share of random answer sets giving the same totals
   positions: 0.9, // share of answer marks within POSITION_TOLERANCE points
+  fields: 0.9, // share of header fields found, of the same kind, at the same place
+  outputs: 0.9, // share of the places where totals are written
 };
 export const POSITION_TOLERANCE = 6; // points: about half a typical check box
 
@@ -116,11 +144,14 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
     const g = m ? gi[m.g] : null;
     const sameChoices =
       !!g &&
+      !!g.multi === !!r.multi &&
       g.scale.length === r.scale.length &&
       g.scale.every((c, i) => String(c.v) === String(r.scale[i].v) && similarity(c.label ?? "", r.scale[i].label ?? "") >= 0.8);
-    const d = g
-      ? r.opts.map((o, i) => (g.opts[i] ? dist([g.opts[i].x, g.opts[i].y ?? g.y], [o.x, o.y ?? r.y]) : Infinity))
-      : r.opts.map(() => Infinity);
+    // a mark on another page is a missed mark, whatever its x and y
+    const d =
+      g && g.page === r.page
+        ? r.opts.map((o, i) => (g.opts[i] ? dist([g.opts[i].x, g.opts[i].y ?? g.y], [o.x, o.y ?? r.y]) : Infinity))
+        : r.opts.map(() => Infinity);
     return {
       ref: r.id,
       gen: g?.id ?? null,
@@ -139,14 +170,7 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
   // with the generated total whose label is closest
   const refScores = ref.scores || [];
   const genScores = gen.scores || [];
-  const scoreMatch = refScores.map((rs) => {
-    let best = null;
-    for (const gs of genScores) {
-      const s = similarity(gs.label, rs.label);
-      if (!best || s > best.s) best = { gs, s };
-    }
-    return best && best.s >= 0.5 ? best.gs : null;
-  });
+  const scoreMatch = matchScores(genScores, refScores);
   const next = rng(seed);
   let same = 0;
   const diffs = [];
@@ -175,16 +199,57 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
   }
   const totals = refScores.length ? same / runs : genScores.length ? 0 : 1;
 
+  // header fields: matched by key, else by label; same kind; every place it writes at within tolerance
+  // (a key can be written on several pages, e.g. a name on each part: one entry per place, paired once)
+  const usedFields = new Set();
+  const fieldRows = (ref.fields || []).map((rf) => {
+    const free = (gen.fields || []).filter((f) => !usedFields.has(f));
+    const gf =
+      free.find((f) => f.key === rf.key && f.page === rf.page) ??
+      free.find((f) => f.key === rf.key) ??
+      free.map((f) => ({ f, s: similarity(f.label, rf.label) })).filter((x) => x.s >= 0.8).sort((a, b) => b.s - a.s)[0]?.f;
+    if (gf) usedFields.add(gf);
+    if (!gf) return { key: rf.key, ok: false, why: "missing" };
+    if ((gf.type ?? "text") !== (rf.type ?? "text")) return { key: rf.key, ok: false, why: "kind" };
+    const spots = (f) =>
+      f.type === "comb" ? f.xs.map((x) => [x, f.y]) : f.type === "choice" ? f.choices.map((c) => [c.x, c.y ?? f.y]) : [[f.x, f.y]];
+    const a = spots(gf);
+    const b = spots(rf);
+    const ok = gf.page === rf.page && a.length === b.length && b.every((p, i) => dist(a[i], p) <= POSITION_TOLERANCE);
+    return { key: rf.key, ok, why: ok ? undefined : "place" };
+  });
+  const fields = ratio(fieldRows.filter((f) => f.ok).length, fieldRows.length);
+
+  // where totals are written on the PDF
+  const outRows = refScores.flatMap((rs, k) =>
+    (rs.out || []).map((o, i) => {
+      const go = scoreMatch[k]?.out?.[i];
+      return { score: rs.id, ok: !!go && go.page === o.page && dist([go.x, go.y], [o.x, o.y]) <= POSITION_TOLERANCE };
+    }),
+  );
+  const outputs = ratio(outRows.filter((o) => o.ok).length, outRows.length);
+  const extraScores = genScores.filter((gs) => !scoreMatch.includes(gs)).map((gs) => gs.label);
+
   const metrics = {
     structure: structureOk ? 1 : 0,
     wording: round3(wording),
     choices: round3(choices),
     totals: round3(totals),
     positions: round3(positions),
+    fields: round3(fields),
+    outputs: round3(outputs),
+    extraScores: extraScores.length,
     positionMedianPt: median(allDist.filter(Number.isFinite)),
     unmatched: perItem.filter((p) => !p.gen).length,
   };
-  const pass = Object.entries(THRESHOLDS).every(([k, t]) => metrics[k] >= t);
-  return { pass, metrics, structure, items: perItem, scores: { matched: scoreMatch.map((s) => s?.id ?? null), diffs } };
+  const pass = Object.entries(THRESHOLDS).every(([k, t]) => metrics[k] >= t) && extraScores.length === 0;
+  return {
+    pass,
+    metrics,
+    structure,
+    items: perItem,
+    fields: fieldRows,
+    scores: { matched: scoreMatch.map((s) => s?.id ?? null), extra: extraScores, outputs: outRows, diffs },
+  };
 }
 const round3 = (n) => Math.round(n * 1000) / 1000;

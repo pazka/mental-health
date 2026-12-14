@@ -318,7 +318,8 @@ function itemBlock(spec, g, it, st, index) {
     : "";
   return `
     <fieldset class="item ${v !== undefined && !(Array.isArray(v) && !v.length) ? "done" : ""}" id="item-${esc(it.id)}" data-index="${index}">
-      <legend>${num !== "" ? `<span class="q-num">${esc(num)}</span>` : ""}${label}<button type="button" class="q-orig" data-orig-page="${esc(it.page)}" data-orig-y="${esc(it.y ?? it.opts?.[0]?.y ?? "")}" title="Voir cette question sur le formulaire original" aria-label="Voir la question ${esc(num || it.id)} sur le formulaire original">p. ${esc(it.page + 1)}</button></legend>
+      <legend>${num !== "" ? `<span class="q-num">${esc(num)}</span>` : ""}${label}</legend>
+      <button type="button" class="q-orig" data-orig-page="${esc(it.page)}" data-orig-y="${esc(it.y ?? it.opts?.[0]?.y ?? "")}" title="Voir cette question sur le formulaire original" aria-label="Voir la question ${esc(num || it.id)} sur le formulaire original, page ${esc(it.page + 1)}">p. ${esc(it.page + 1)}</button>
       <div class="opts ${it.choices ? "stack" : ""} n${choices.length}">${opts}</div>
       ${multi ? '<p class="hint">Vous pouvez en choisir plusieurs ; le chiffre le plus élevé compte.</p>' : ""}
       ${specify}
