@@ -6,10 +6,12 @@ Releases deploy themselves through **hosh-deploy** (§1); a first install is a o
 owner's forms, and (stage 2, optional) an Anthropic API key (owner secret, outbound `api.anthropic.com`).
 
 ## 0. Owner inputs before the first deploy (not guessed here)
-- DNS `mental-health.hosh.it` A → 54.37.70.57 (`scripts/dns-add.sh mental-health` in hosh-migration).
-- A loopback port from the registry in `11-BOX-STANDARD.md`. **9133 is a placeholder** asked to the
-  box in pazka/hosh-management#65; change it in `.env.example`, `deploy/hosh-deploy.conf` and
-  `docker-compose.example.yml` once answered.
+- DNS `mental-health.hosh.it` A → 54.37.70.57 (`scripts/dns-add.sh mental-health` in hosh-migration):
+  not there yet (asked of the owner in the box session, hosh-management#65).
+- Loopback port **127.0.0.1:9145**, reserved in the registry of `11-BOX-STANDARD.md` §4
+  (pazka/hosh-management#65, box action X.68). The registry line still says "static site, no volume,
+  no secret": update it to "volume mental-health-data, owner secrets APP_PASSWORD_HASH (+ optional
+  ANTHROPIC_API_KEY)" at the first install.
 - The volume `mental-health-data` (created by compose) in the box backup set.
 - New third-party dependency **pdf-lib 1.17.1** (MIT): approved by the owner on 2026-12-14.
 
@@ -52,7 +54,7 @@ set; restoring = putting `forms/<id>/` folders back. The owner can also re-impor
 | Variable | Default | Meaning |
 |---|---|---|
 | `APP_IMAGE` | `ghcr.io/pazka/mental-health:v0.1.0` | Release tag running (the only line hosh-deploy rewrites). |
-| `APP_BIND` | `127.0.0.1:9133` | Loopback port published for Traefik (to confirm). |
+| `APP_BIND` | `127.0.0.1:9145` | Loopback port published for Traefik (reserved, hosh-management#65). |
 | `APP_PASSWORD_HASH` | (none: login refused) | **Owner secret.** `scrypt$N$r$p$salt$hash`, written by `scripts/set-password.sh`. |
 | `ANTHROPIC_API_KEY` | (none) | **Owner secret, optional.** Enables "Créer le modèle" (stage 2). Without it, models are loaded as JSON. |
 | `APP_LLM_MODEL` | `claude-opus-5-5` | Model used to read a form. |
@@ -83,7 +85,7 @@ All run by `/nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000` (`POST_
 
 ## 4. What runs
 Image `ghcr.io/pazka/mental-health:vX.Y.Z` (distroless Node 26, uid 10001, ~50 MB), container :8000 →
-`127.0.0.1:9133`, route `mental-health@file` (resolver `le`, HSTS), volume `mental-health-data` at
+`127.0.0.1:9145`, route `mental-health@file` (resolver `le`, HSTS), volume `mental-health-data` at
 `/data`, Node permission model `--allow-fs-read=/app/,/data/ --allow-fs-write=/data/ --allow-net`.
 Outbound: none in stage 1; `api.anthropic.com` once stage 2 is on and the key is set (blank form +
 example models only, never answers). Answers never reach the server; client-side the CSP blocks
