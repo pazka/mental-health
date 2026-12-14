@@ -160,3 +160,35 @@ test("a field key written on two pages is paired once per page", () => {
   const r = compare(structuredClone(ref), ref);
   assert.equal(r.metrics.fields, 1);
 });
+
+test("a total renamed or written with a judgement fails, even with the same calculation", () => {
+  const renamed = REF();
+  renamed.scores[0].label = "Score de gravité";
+  assert.equal(compare(renamed, REF()).metrics.scoreLabels, 0.5);
+  assert.equal(compare(renamed, REF()).pass, false);
+  const replaced = REF();
+  replaced.scores[1].label = "Sévérité";
+  const r = compare(replaced, REF());
+  assert.equal(r.pass, false);
+  assert.match(r.scores.labels[1].why, /judgement/);
+  const tpl = REF();
+  tpl.scores[0].out[0].template = "{value} — sévère";
+  assert.equal(compare(tpl, REF()).pass, false);
+  // a judgement word the paper form itself prints is not counted against
+  const ref = REF();
+  ref.scores[0].label = "Total de gravité";
+  const same = REF();
+  same.scores[0].label = "Total gravité";
+  assert.equal(compare(same, ref).metrics.scoreLabels, 1);
+});
+
+test("a choice header field with its values swapped fails", () => {
+  const ref = REF();
+  ref.fields.push({ key: "genre", label: "Genre", page: 0, type: "choice", y: 60, choices: [{ v: "F", label: "Femme", x: 100 }, { v: "H", label: "Homme", x: 160 }] });
+  assert.equal(compare(structuredClone(ref), ref).metrics.fields, 1);
+  const swapped = structuredClone(ref);
+  swapped.fields[2].choices = [{ v: "H", label: "Homme", x: 100 }, { v: "F", label: "Femme", x: 160 }];
+  const r = compare(swapped, ref);
+  assert.ok(r.metrics.fields < 1);
+  assert.equal(r.pass, false);
+});

@@ -92,6 +92,25 @@ export function matchScores(gen, ref) {
   return out;
 }
 
+/**
+ * Words that would turn a count into a judgement (CLAUDE.md: counts and totals only). A generated
+ * total or template that uses one the reference does not use fails the form.
+ */
+const JUDGEMENT = /\b(sever|gravit|grave|seuil|leger|legere|modere|normal|patholog|risque|niveau|interpret|diagnost|probable|significati|clinique)/;
+const judgement = (text) => (norm(text).match(JUDGEMENT) || [null])[0];
+
+/**
+ * The same total's name: the same text give or take spelling, or one name made of the other's
+ * words plus a few ("Score total" for "Total", "Nombre de réponses" for "Réponses").
+ */
+export function sameScoreLabel(gen, ref) {
+  if (similarity(gen, ref) >= 0.8) return true;
+  const g = new Set(norm(gen).split(" ").filter(Boolean));
+  const r = new Set(norm(ref).split(" ").filter(Boolean));
+  const [small, big] = g.size <= r.size ? [g, r] : [r, g];
+  return small.size > 0 && [...small].every((w) => big.has(w)) && big.size - small.size <= 2;
+}
+
 /** A small seeded generator, so a run can be repeated exactly. */
 function rng(seed) {
   let s = seed >>> 0 || 1;
@@ -120,6 +139,7 @@ export const THRESHOLDS = {
   positions: 0.9, // share of answer marks within POSITION_TOLERANCE points
   fields: 0.9, // share of header fields found, of the same kind, at the same place
   outputs: 0.9, // share of the places where totals are written
+  scoreLabels: 1, // every total named as on the paper form, never with a judgement word
 };
 export const POSITION_TOLERANCE = 6; // points: about half a typical check box
 
@@ -211,10 +231,20 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
     if (gf) usedFields.add(gf);
     if (!gf) return { key: rf.key, ok: false, why: "missing" };
     if ((gf.type ?? "text") !== (rf.type ?? "text")) return { key: rf.key, ok: false, why: "kind" };
-    const spots = (f) =>
-      f.type === "comb" ? f.xs.map((x) => [x, f.y]) : f.type === "choice" ? f.choices.map((c) => [c.x, c.y ?? f.y]) : [[f.x, f.y]];
-    const a = spots(gf);
-    const b = spots(rf);
+    // a choice field's boxes are paired by value: swapped values would cross the wrong box
+    const spots = (f, order) =>
+      f.type === "comb"
+        ? f.xs.map((x) => [x, f.y])
+        : f.type === "choice"
+          ? order.map((v) => {
+              const c = f.choices.find((c) => String(c.v) === v);
+              return c ? [c.x, c.y ?? f.y] : [Infinity, Infinity];
+            })
+          : [[f.x, f.y]];
+    const order = rf.type === "choice" ? rf.choices.map((c) => String(c.v)) : [];
+    const a = spots(gf, order);
+    const b = spots(rf, order);
+    if (rf.type === "choice" && gf.choices.length !== rf.choices.length) return { key: rf.key, ok: false, why: "choices" };
     const ok = gf.page === rf.page && a.length === b.length && b.every((p, i) => dist(a[i], p) <= POSITION_TOLERANCE);
     return { key: rf.key, ok, why: ok ? undefined : "place" };
   });
@@ -229,6 +259,23 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
   );
   const outputs = ratio(outRows.filter((o) => o.ok).length, outRows.length);
   const extraScores = genScores.filter((gs) => !scoreMatch.includes(gs)).map((gs) => gs.label);
+  // names of totals (shown on screen, printed on the PDF) and the templates they are written with
+  const labelRows = refScores.map((rs, k) => {
+    const gs = scoreMatch[k];
+    if (!gs) return { score: rs.id, ok: false, why: "missing" };
+    const texts = [gs.label, ...(gs.out || []).map((o) => o.template ?? "")];
+    const refTexts = [rs.label, ...(rs.out || []).map((o) => o.template ?? "")].join(" ");
+    const bad = texts.map(judgement).find((w) => w && !judgement(refTexts));
+    if (bad) return { score: rs.id, ok: false, why: `judgement word: ${bad}` };
+    if (!sameScoreLabel(gs.label, rs.label)) return { score: rs.id, ok: false, why: `name: ${gs.label}` };
+    const tplOk = (rs.out || []).every((o, i) => {
+      const a = gs.out?.[i]?.template ?? "";
+      const b = o.template ?? "";
+      return norm(a) === norm(b) || similarity(a, b) >= 0.8;
+    });
+    return tplOk ? { score: rs.id, ok: true } : { score: rs.id, ok: false, why: "template" };
+  });
+  const scoreLabels = ratio(labelRows.filter((r) => r.ok).length, labelRows.length);
 
   const metrics = {
     structure: structureOk ? 1 : 0,
@@ -239,6 +286,7 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
     fields: round3(fields),
     outputs: round3(outputs),
     extraScores: extraScores.length,
+    scoreLabels: round3(scoreLabels),
     positionMedianPt: median(allDist.filter(Number.isFinite)),
     unmatched: perItem.filter((p) => !p.gen).length,
   };
@@ -249,7 +297,7 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
     structure,
     items: perItem,
     fields: fieldRows,
-    scores: { matched: scoreMatch.map((s) => s?.id ?? null), extra: extraScores, outputs: outRows, diffs },
+    scores: { matched: scoreMatch.map((s) => s?.id ?? null), extra: extraScores, labels: labelRows, outputs: outRows, diffs },
   };
 }
 const round3 = (n) => Math.round(n * 1000) / 1000;

@@ -16,6 +16,7 @@ validation and the correction round) and compares the model Claude writes with t
 | fields | header fields: same key (or label), same kind, every box within 6 pt | 90 % of fields |
 | total places | where each total is written on the PDF, within 6 pt | 90 % |
 | extra totals | totals the reference does not have (an invented severity, a threshold…) | none |
+| total names | each total named as on the paper form (or its words plus a few), templates the same, no judgement word (severity, threshold, level…) the reference does not print | all |
 
 Counts and totals only: the evals compare numbers, never any interpretation (CLAUDE.md).
 
