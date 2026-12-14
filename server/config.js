@@ -40,6 +40,8 @@ export function loadConfig(env = process.env) {
     maxUploadBytes: positive(env, "APP_MAX_UPLOAD_MB", 25) * 1024 * 1024,
     // an import pack is JSON with base64 PDFs: buffer + string + parsed copy + decoded PDFs
     maxImportBytes: positive(env, "APP_MAX_IMPORT_MB", 32) * 1024 * 1024,
+    // page images sent for the model step; with one run at a time this keeps the peak well under 256 MB
+    maxGenerateBytes: positive(env, "APP_MAX_GENERATE_MB", 16) * 1024 * 1024,
     anthropicKey: env.ANTHROPIC_API_KEY || "",
     llmModel: env.APP_LLM_MODEL || "claude-opus-5-5",
   };

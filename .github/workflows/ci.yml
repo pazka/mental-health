@@ -31,8 +31,8 @@ jobs:
       - run: npm ci --no-audit   # frozen lockfile, no install scripts, ≥ 7-day release age (.npmrc)
       - run: npm run build
       - run: npm test
-      - name: No critical advisory in what ships to the browser
-        run: npm audit --omit=dev --audit-level=critical
+      - name: No critical advisory in what ships (browser vendor files and server runtime)
+        run: npm audit --audit-level=critical
 
   image:
     needs: test
@@ -91,7 +91,7 @@ jobs:
             --input-type=module -e 'import { hashPassword } from "/app/server/auth.js"; let s = ""; for await (const c of process.stdin) s += c; console.log(await hashPassword(s));')
           docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges:true --pids-limit 64 --memory 256m -v mh-smoke-data:/data \
-            -e APP_PASSWORD_HASH="$HASH" \
+            -e APP_PASSWORD_HASH="$HASH" -e ANTHROPIC_API_KEY=sk-ant-ci-not-a-real-key \
             -p 127.0.0.1:8000:8000 mental-health:scan
           for i in $(seq 1 30); do
             [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy ] && break; sleep 2
@@ -101,6 +101,10 @@ jobs:
           docker exec smoke /nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000
           docker exec -e SMOKE_PASSWORD="$SMOKE_PASSWORD" smoke /nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000 | tee /tmp/smoke.log
           grep -q '"check":"logged-in round-trip on /data","ok":true' /tmp/smoke.log
+          # the model step loads under the permission model (the SDK from /app/node_modules); a dummy
+          # key is enough for that, no request is sent to the API
+          docker exec smoke /nodejs/bin/node -e 'fetch("http://127.0.0.1:8000/healthz").then((r) => r.json()).then((j) => console.log(JSON.stringify(j)))' | tee /tmp/health.json
+          grep -q '"llm_configured":true' /tmp/health.json
           curl -fsS http://127.0.0.1:8000/healthz
           docker logs smoke | tail -n 5
           docker rm -f smoke

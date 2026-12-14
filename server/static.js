@@ -24,6 +24,7 @@ const TYPES = {
   ".woff2": "font/woff2",
   ".woff": "font/woff",
   ".ttf": "font/ttf",
+  ".pfb": "application/octet-stream", // pdf.js standard fonts
   ".txt": "text/plain; charset=utf-8",
   ".pdf": "application/pdf",
 };

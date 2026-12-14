@@ -16,6 +16,10 @@
     "check": "node --check public/fill.js"
   },
   "dependencies": {
-    "pdf-lib": "1.17.1"
+    "@anthropic-ai/sdk": "1.20.0"
+  },
+  "devDependencies": {
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "6.5.438"
   }
 }

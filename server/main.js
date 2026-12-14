@@ -30,8 +30,10 @@ try {
 }
 const sessions = createSessions({ hours: config.sessionHours });
 let generator = null;
+// a form left "generating" by a stop is marked as interrupted, with or without a key now
+await store.recoverInterrupted().catch((err) => log.warn("recover_failed", "could not check interrupted runs", errField(err)));
 if (config.anthropicKey) {
-  // stage 2 (model generation); until it ships, a key set early is simply not used
+  // model generation (server/generate.js) runs only when the owner set ANTHROPIC_API_KEY
   try {
     const { createGenerator } = await import("./generate.js");
     generator = createGenerator({ config, store, log });

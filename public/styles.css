@@ -144,3 +144,23 @@ input[type="password"], input[type="file"], select { font: inherit; color: var(-
 button.danger { background: transparent; border-color: #d9a79c; color: #a23b2a; }
 a.button, label.button { cursor: pointer; background: var(--paper); display: inline-block; text-decoration: none; border-radius: 10px; padding: 11px 18px; border: 1px solid var(--line); color: var(--ink); }
 .check { display: flex; gap: 8px; align-items: center; color: var(--ink); }
+
+/* ---------- position editor ---------- */
+.editor-bar, .editor-info { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 10px; }
+.editor-bar .spacer { flex: 1; }
+.editor-bar .hint { flex: 1 1 22rem; }
+.editor-actions { display: flex; gap: 10px; flex: none; margin-left: auto; }
+.editor-info { position: sticky; top: 0; z-index: 5; padding: 8px 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; font-size: 0.9rem; }
+.editor-info input { width: 6em; padding: 4px 6px; }
+kbd { font: inherit; font-size: 0.8em; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
+.pages { display: grid; gap: 18px; justify-items: center; overflow-x: auto; }
+.page { position: relative; box-shadow: var(--shadow); background: #fff; }
+.page canvas { display: block; }
+.marks { position: absolute; inset: 0; }
+.mark { --w: 12px; position: absolute; width: max(12px, var(--w)); height: 12px; padding: 0; margin: 0; transform: translate(-50%, -50%);
+  border-radius: 999px; border: 2px solid #2f5d50; background: rgb(47 93 80 / 18%); cursor: grab; touch-action: none; }
+.mark--field { border-color: #2a62b8; background: rgb(42 98 184 / 18%); }
+.mark--score { border-color: #b8661a; background: rgb(184 102 26 / 20%); }
+.mark--text { width: 14px; height: 6px; border-radius: 2px; transform: translate(0, -100%); }
+.mark:hover, .mark:focus-visible, .mark.selected { outline: 2px solid #d0342c; outline-offset: 1px; z-index: 2; }
+.mark:active { cursor: grabbing; }

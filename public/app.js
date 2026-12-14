@@ -4,6 +4,8 @@
  * Answers are never sent to the server, never stored, never given to the LLM.
  */
 import { fillPdf } from "./fill.js";
+import { mountEditor } from "./editor.js";
+import { pagesForModel } from "./pages.js";
 import { allItems } from "./model.js";
 import { score } from "./scoring.js";
 
@@ -12,6 +14,8 @@ const forms = new Map(); // id -> { meta, model } (cache for this page)
 const sources = new Map(); // id -> ArrayBuffer of the blank PDF
 const states = new Map(); // id -> { answers: Map, fields: {}, extras: {} } (memory only)
 let session = { llm: false };
+let editor = null;
+let skipRoute = false; // the open position editor, if any (unsaved moves warn before leaving)
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -25,7 +29,7 @@ function stateFor(id) {
 const hasAnswers = () => [...states.values()].some((s) => s.answers.size || Object.values(s.extras).some(Boolean));
 
 window.addEventListener("beforeunload", (e) => {
-  if (hasAnswers()) e.preventDefault();
+  if (hasAnswers() || editor?.isDirty()) e.preventDefault();
 });
 
 /** fetch on the API; a lost session goes back to the login page. */
@@ -121,7 +125,10 @@ async function renderHome() {
       forms.clear();
       setTimeout(route, 600);
     } catch (err) {
-      out.textContent = `Import impossible (${err.message}).`;
+      out.textContent =
+        err.message === "pdf_not_upright"
+          ? "Import impossible : un PDF du paquet a des pages tournées ou recadrées et ne peut pas être redressé (protégé ?)."
+          : `Import impossible (${err.message}).`;
     }
   });
   window.scrollTo(0, 0);
@@ -161,7 +168,7 @@ function renderNew() {
       location.hash = `#/f/${meta.id}`;
     } catch (err) {
       document.getElementById("error").textContent =
-        err.status === 413 ? "Fichier trop gros." : err.status === 415 ? "Seuls PDF, PNG et JPEG sont acceptés." : `Envoi impossible (${err.message}).`;
+        err.status === 413 ? "Fichier trop gros." : err.status === 415 ? "Seuls PDF, PNG et JPEG sont acceptés." : err.message === "pdf_not_upright" ? "Ce PDF a des pages tournées ou recadrées et ne peut pas être redressé (protégé ?). Enregistrez-le de nouveau (Imprimer en PDF) puis renvoyez-le." : `Envoi impossible (${err.message}).`;
       button.disabled = false;
     }
   });
@@ -188,6 +195,7 @@ async function renderDetails(id) {
         <dt>Ajouté le</dt><dd>${esc(new Date(meta.createdAt).toLocaleString("fr-FR"))}</dd>
         ${model ? `<dt>Questions</dt><dd>${allItems(model).filter((i) => !i.free).length}</dd><dt>Comptes</dt><dd>${(model.scores || []).map((s) => esc(s.label)).join(", ") || "aucun"}</dd>` : ""}
       </dl>
+      ${meta.status === "generating" ? `<p class="hint">Claude lit le formulaire : cela prend en général une à trois minutes. Cette page se met à jour seule.</p>` : ""}
       ${meta.error ? `<p class="error">${esc(meta.error)}</p>` : ""}
       <div class="actions">
         <button type="button" class="ghost" data-act="source">Voir le PDF vierge</button>
@@ -198,8 +206,11 @@ async function renderDetails(id) {
     <section class="panel">
       <h2>Modèle</h2>
       <p class="hint">Le modèle décrit les étapes, les questions, où cocher sur le PDF et comment compter. ${session.llm ? "Il peut être créé automatiquement à partir du PDF." : "La création automatique n’est pas configurée sur ce serveur : chargez un modèle JSON."}</p>
+      ${session.llm ? `<label class="field wide"><span>Précision pour Claude (facultatif) : ce qu’il doit savoir pour lire ce formulaire</span>
+        <textarea id="hint" rows="2" maxlength="2000" placeholder="Ex. : la colonne « N/A » ne compte pas dans le total."></textarea></label>` : ""}
       <div class="actions">
-        ${session.llm ? `<button type="button" class="primary" data-act="generate" ${meta.status === "generating" ? "disabled" : ""}>${model ? "Recréer le modèle" : "Créer le modèle"}</button>` : ""}
+        ${session.llm ? `<button type="button" class="primary" data-act="generate" ${meta.status === "generating" ? "disabled" : ""}>${meta.status === "generating" ? "Création en cours…" : model ? "Recréer le modèle" : "Créer le modèle"}</button>` : ""}
+        ${model ? `<a class="button" href="#/e/${esc(id)}">Vérifier et corriger les positions</a>` : ""}
         <label class="button">Charger un modèle (.json)<input type="file" accept="application/json,.json" data-act="model" hidden></label>
         ${model ? `<button type="button" class="ghost" data-act="export">Télécharger le modèle</button>` : ""}
       </div>
@@ -221,12 +232,24 @@ async function renderDetails(id) {
   });
   app.querySelector('[data-act="generate"]')?.addEventListener("click", async (e) => {
     e.target.disabled = true;
+    e.target.textContent = "Préparation des pages…";
     try {
-      await api(`forms/${id}/generate`, { method: "POST", body: "{}" });
+      // the pages are drawn here, at a size Claude reads as is (public/pages.js)
+      const pages = await pagesForModel(await loadSource(id));
+      const hint = document.getElementById("hint")?.value.trim() || undefined;
+      e.target.textContent = "Envoi…";
+      await api(`forms/${id}/generate`, { method: "POST", body: JSON.stringify({ hint, pages }) });
       renderDetails(id);
     } catch (x) {
-      err.textContent = `Création impossible (${x.message}).`;
+      const why = {
+        busy: "une autre création est en cours, réessayez quand elle sera finie",
+        already_running: "elle est déjà en cours",
+        "too large": "les pages sont trop lourdes ensemble",
+        bad_pages: "les images des pages n'ont pas pu être préparées",
+      }[x.message] ?? x.message;
+      err.textContent = `Création impossible : ${why}.`;
       e.target.disabled = false;
+      e.target.textContent = model ? "Recréer le modèle" : "Créer le modèle";
     }
   });
   app.querySelector('[data-act="model"]').addEventListener("change", async (e) => {
@@ -237,7 +260,7 @@ async function renderDetails(id) {
       sources.delete(id);
       renderDetails(id);
     } catch (x) {
-      err.innerHTML = `Modèle refusé : ${esc(x.message)}${x.data?.details ? `<pre>${esc(x.data.details.join("\n"))}</pre>` : ""}`;
+      err.innerHTML = `Modèle refusé : ${esc(x.message === "generating" ? "une création de modèle est en cours, attendez sa fin" : x.message)}${x.data?.details ? `<pre>${esc(x.data.details.join("\n"))}</pre>` : ""}`;
     }
   });
   app.querySelector('[data-act="export"]')?.addEventListener("click", () =>
@@ -456,12 +479,49 @@ async function download(id, spec, meta, st, button) {
   }
 }
 
+/* ---------------- position editor ---------------- */
+
+async function renderEditor(id) {
+  app.innerHTML = `<p class="loading">Chargement…</p>`;
+  const { meta, model } = await loadForm(id, true);
+  if (!model) {
+    location.replace(`#/f/${id}`);
+    return;
+  }
+  document.title = `${meta.title} · positions`;
+  app.innerHTML = `
+    <nav class="crumbs"><a href="#/f/${esc(id)}">← Détails du formulaire</a></nav>
+    <header class="form-head"><h1>${esc(meta.title)} <small>positions</small></h1></header>
+    <section id="editor"></section>`;
+  editor = await mountEditor(document.getElementById("editor"), {
+    meta,
+    model,
+    source: await loadSource(id),
+    save: async (m) => {
+      await api(`forms/${id}/model`, { method: "PUT", body: JSON.stringify(m) });
+      forms.delete(id);
+    },
+    download: (bytes, name) => save(new Blob([bytes], { type: "application/pdf" }), `${fileName(name.replace(/\.pdf$/, ""))}.pdf`),
+  });
+}
+
 /* ---------------- router ---------------- */
 
 function route() {
   clearTimeout(poll);
-  const m = /^#\/(q|f)\/([a-f0-9]{12})$/.exec(location.hash);
-  const page = m ? (m[1] === "q" ? renderForm(m[2]) : renderDetails(m[2])) : location.hash === "#/new" ? renderNew() : renderHome();
+  if (skipRoute) {
+    skipRoute = false;
+    return;
+  }
+  if (editor?.isDirty() && !confirm("Des positions déplacées ne sont pas enregistrées. Quitter quand même ?")) {
+    skipRoute = true; // going back re-fires hashchange: stay on the editor without re-rendering it
+    history.back();
+    return;
+  }
+  editor = null;
+  const m = /^#\/(q|f|e)\/([a-f0-9]{12})$/.exec(location.hash);
+  const views = { q: renderForm, f: renderDetails, e: renderEditor };
+  const page = m ? views[m[1]](m[2]) : location.hash === "#/new" ? renderNew() : renderHome();
   Promise.resolve(page).catch((err) => {
     if (err.message === "login required") return;
     console.error(err);

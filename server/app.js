@@ -112,6 +112,7 @@ const parseJson = (buf) => {
 
 export function createApp({ config, staticFiles, log, store, sessions, generator, now = () => performance.now() }) {
   let loginBusy = false;
+  let generateBody = false;
   const llm = () => !!generator?.enabled;
   const secureCookie = (req) => req.headers["x-forwarded-proto"] === "https";
 
@@ -195,7 +196,7 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
         throw bad("bad_title");
       }
       const meta = await store.create({ bytes: await readBody(req, config.maxUploadBytes), type, title });
-      log.info("form_uploaded", "form uploaded", { pages: meta.pages, type });
+      log.info("form_uploaded", "form uploaded", { pages: meta.pages, type, redrawn: !!meta.redrawn });
       return json(res, 201, meta);
     }
     if (pathname === "/api/import" && m === "POST") {
@@ -209,6 +210,8 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
       try {
         for (const f of list) {
           const meta = await store.create({ bytes: Buffer.from(f.pdf, "base64"), type: "application/pdf", title: String(f.model.title ?? "").slice(0, 200) });
+          // a pack model is positioned on the PDF as it was: a redraw (turned or cropped pages) may move it
+          if (meta.redrawn) log.warn("form_redrawn", "imported PDF was made upright: check its positions in the editor", { pages: meta.pages });
           try {
             await store.saveModel(meta.id, f.model);
             await store.updateMeta(meta.id, { example: f.example === true });
@@ -247,15 +250,29 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
       return res.end(m === "HEAD" ? undefined : pdf);
     }
     if (sub === "model" && m === "PUT") {
-      const meta = await store.saveModel(id, parseJson(await readBody(req, 2 * 1024 * 1024)));
+      const body = parseJson(await readBody(req, 2 * 1024 * 1024));
+      // a model loaded during a run would be overwritten silently when the run ends
+      if ((await store.get(id)).meta.status === "generating") return json(res, 409, { error: "generating" });
+      const meta = await store.saveModel(id, body);
       return json(res, 200, meta);
     }
     if (sub === "generate" && m === "POST") {
       if (!llm()) return json(res, 503, { error: "llm_not_configured" });
-      const raw = await readBody(req, 8192);
-      const body = raw.length ? parseJson(raw) : {};
-      const hint = isObj(body) ? body.hint : undefined;
-      const meta = await generator.start(id, { hint: typeof hint === "string" ? hint.slice(0, 2000) : undefined });
+      // one run at a time server-wide (memory), refused before the body is read; `generateBody`
+      // covers the time a body is being read, before the run itself marks the server busy
+      const busy = generator.busy(id) ?? (generateBody ? "busy" : null);
+      if (busy) return json(res, 409, { error: busy });
+      generateBody = true;
+      let meta;
+      try {
+        // the page images drawn by the owner's browser (see public/pages.js)
+        const body = parseJson(await readBody(req, config.maxGenerateBytes));
+        if (!isObj(body)) throw bad("bad_body");
+        const hint = typeof body.hint === "string" ? body.hint.slice(0, 2000) : undefined;
+        meta = await generator.start(id, { hint, pages: body.pages });
+      } finally {
+        generateBody = false; // from here the run itself (if any) keeps the server busy
+      }
       return json(res, 202, meta);
     }
     return json(res, 405, { error: "method_not_allowed" });
@@ -316,6 +333,7 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
       if (!serveStatic(staticFiles, req, res, pathname, onReadError)) json(res, 404, { error: "not_found" }, req.method);
     } catch (err) {
       if (err.status && err.status < 500) {
+        if (err.cause) log.warn("request_refused", "request refused", { req_id: reqId, route, error: err.message, ...errField(err.cause, [req.url, pathname]) });
         if (!res.headersSent) json(res, err.status, { error: err.message, ...(err.details ? { details: err.details } : {}) });
         return;
       }
