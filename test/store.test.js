@@ -77,3 +77,37 @@ test("made upright, the text stays where it is seen (pdf.js reading both)", asyn
   };
   assert.deepEqual(await seen(await store.source(meta.id)), await seen(bytes));
 });
+
+test("a crop box smaller than the media box, at 0,0, is redrawn to the visible box", async () => {
+  const doc = await PDFDocument.create();
+  const p = doc.addPage([600, 800]);
+  p.setCropBox(0, 0, 600, 700);
+  const meta = await store.create({ bytes: Buffer.from(await doc.save()), type: "application/pdf" });
+  const page = (await PDFDocument.load(await store.source(meta.id))).getPage(0);
+  assert.deepEqual(page.getSize(), { width: 600, height: 700 });
+  const b = page.getCropBox();
+  assert.deepEqual([b.x, b.y, b.width, b.height], [0, 0, 600, 700]);
+});
+
+test("form fields of a redrawn PDF are flattened: their text stays on the page", async () => {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const doc = await PDFDocument.create();
+  const p = doc.addPage([600, 800]);
+  const field = doc.getForm().createTextField("nom");
+  field.setText("ABCXYZ");
+  field.addToPage(p, { x: 100, y: 600, width: 200, height: 30 });
+  p.setRotation(degrees(90));
+  const meta = await store.create({ bytes: Buffer.from(await doc.save()), type: "application/pdf" });
+  const d = await pdfjs.getDocument({ data: new Uint8Array(await store.source(meta.id)), isEvalSupported: false, verbosity: 0, standardFontDataUrl: new URL("../node_modules/pdfjs-dist/standard_fonts/", import.meta.url).pathname }).promise;
+  const pg = await d.getPage(1);
+  assert.equal(pg.rotate, 0);
+  const text = (await pg.getTextContent()).items.map((i) => i.str).join("");
+  assert.match(text, /ABCXYZ/);
+  await d.loadingTask.destroy();
+});
+
+test("a turned PDF that cannot be redrawn (protected) is refused, never kept turned", async () => {
+  // synthetic one-page PDF, /Rotate 90, AES owner password (made with pypdf), no form content
+  const bytes = Buffer.from("JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovVHlwZSAvQ2F0YWxvZwovUGFnZXMgMiAwIFIKPj4KZW5kb2JqCjIgMCBvYmoKPDwKL1R5cGUgL1BhZ2VzCi9LaWRzIFsgMyAwIFIgXQovQ291bnQgMQo+PgplbmRvYmoKMyAwIG9iago8PAovVHlwZSAvUGFnZQovUGFyZW50IDIgMCBSCi9SZXNvdXJjZXMgPDwKL0ZvbnQgPDwKL0hlbHZldGljYS03MDk4NDgwNzg5IDQgMCBSCj4+Ci9YT2JqZWN0IDw8Cj4+Ci9FeHRHU3RhdGUgPDwKPj4KPj4KL01lZGlhQm94IFsgMCAwIDYwMCA4MDAgXQovQW5ub3RzIFsgXQovQ29udGVudHMgWyA1IDAgUiBdCi9Sb3RhdGUgOTAKPj4KZW5kb2JqCjQgMCBvYmoKPDwKL1R5cGUgL0ZvbnQKL1N1YnR5cGUgL1R5cGUxCi9CYXNlRm9udCAvSGVsdmV0aWNhCi9FbmNvZGluZyAvV2luQW5zaUVuY29kaW5nCj4+CmVuZG9iago1IDAgb2JqCjw8Ci9GaWx0ZXIgL0ZsYXRlRGVjb2RlCi9MZW5ndGggMTEyCj4+CnN0cmVhbQpC19A4TI34vnfJVnnwRGHkXef25gOupLHMGq39UHaAFiOpI/fpP0ohYvk4pv4Qc5Hb/9Ymx96ddj8GxXR9qGpU+EnrdxwRoGPtlLAoXbO5Qv1zbGu6ORCyNvQ1zLqtKLPPuygdbTVMwNwXH+pGCVdGCmVuZHN0cmVhbQplbmRvYmoKNiAwIG9iago8PAovUHJvZHVjZXIgPDVkZjJjNWYwMTViYWE5YTEzNGJmM2FlY2UzNDY4OWY3YmRjYjBiNWIyNTg3NjliZDcwNDcwMzU0MWY2YmVlM2Y0MWY1NTUyZDJmM2RmNTk4NzY2N2YyZDI5Njk1MWVhMGFiZWFjY2FmMzdmNTE3ZWIyMjk3YjNmYzYzNTMxNjQ3ODQwN2E4NjliYzY2YWY3YzcyYWNhZjJiMTkxOGFkNTBjMWUyZDIxNTk5YzVjYTM5NGRkODRmOGVjNDA5YmU5YzExMTYzZTA3NTE1NGFhNTBiNGUzNjQyNmY5ZWZlYjVjPgovTW9kRGF0ZSA8MjI0OWRmMDMwOTkxOGY1ZjdlNDk4NmI1ZWViM2YxYzBiYmYwMmI5NmVhYmI5NzFlMzI2MzMxM2EyYTY3MjUzZjU2NjI4ZDkxNzdhZDY4NDE5NGFkYjVjZWU0MWFmYzBjPgovQ3JlYXRvciA8YzcwYmJhZjcwMDhiZDdkOGM4OTJiZGE3MmFkZWY2YzIzNDMzY2NkODNiMDQ0ZDUwY2IxOGU4YjBlOTM4NTk2NmNlZjgwYjYwYzQyYjJmYzQwNWU1YjZhY2FlMWRiZTNiYzkwNGU3NjczNDg4M2RhNDYyMmI5MWYzMjYxZTA3MTVjNDJkOWJkNDkxOGM0NGZiNmYzN2YwZTVmZDg5NmM2NThjYWVlODRiZTk4M2VjMjA2YjQ4YWM0MWFjNzNkNmNlMjE2OWNjZDlhMGU0N2Q2YjkzZTVkMjQzZWE1OGQ0NWQ+Ci9DcmVhdGlvbkRhdGUgPDhiZWI5YjYyMDMxZTNmNDc2ZDZkMzNkNTBiZGIwOTdiZTc5OTQ3ODdhOThmM2M4NjY2Mjk1NWQwMDE3Y2Q4YWQ0NzBjMjg3YTVkNDdmZmU2OGQ5OWZlM2NlZWQwNGUxMD4KPj4KZW5kb2JqCjcgMCBvYmoKPDwKL1YgNAovUiA0Ci9MZW5ndGggMTI4Ci9QIDQyOTQ5NjcyOTIKL0ZpbHRlciAvU3RhbmRhcmQKL08gPDU2NmZhODczZWUzM2M3OTdjZDNiOTA0ZmRhZGY4MTRhZmEzNGRmOWEzOGY2ZWQ0MWI5ODRlMmM2ZGEyYWE2ZjU+Ci9VIDxhMzJkZGUxOWEzMzdlZjBmMjlkM2Y4OWIzZjJhN2ZhODI4YmY0ZTVlNGU3NThhNDE2NDAwNGU1NmZmZmEwMTA4PgovQ0YgPDwKL1N0ZENGIDw8Ci9BdXRoRXZlbnQgL0RvY09wZW4KL0NGTSAvQUVTVjIKL0xlbmd0aCAxNgo+Pgo+PgovU3RtRiAvU3RkQ0YKL1N0ckYgL1N0ZENGCj4+CmVuZG9iagp4cmVmCjAgOAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDA2NCAwMDAwMCBuIAowMDAwMDAwMTIzIDAwMDAwIG4gCjAwMDAwMDAzMjggMDAwMDAgbiAKMDAwMDAwMDQyNSAwMDAwMCBuIAowMDAwMDAwNjA5IDAwMDAwIG4gCjAwMDAwMDEzMjQgMDAwMDAgbiAKdHJhaWxlcgo8PAovU2l6ZSA4Ci9Sb290IDEgMCBSCi9JbmZvIDYgMCBSCi9JRCBbIDwzNjY0MzI2MjMwMzYzNTM3MzgzNzM4MzAzOTYzMzk2MTYyNjQzNDY1MzgzNTMyMzAzMjY0Mzg2MjM0NjY2MTM3PiA8MzY2NDMyNjIzMDM2MzUzNzM4MzczODMwMzk2MzM5NjE2MjY0MzQ2NTM4MzUzMjMwMzI2NDM4NjIzNDY2NjEzNz4gXQovRW5jcnlwdCA3IDAgUgo+PgpzdGFydHhyZWYKMTYzMQolJUVPRgo=", "base64");
+  await assert.rejects(store.create({ bytes, type: "application/pdf" }), (e) => e.status === 400 && e.message === "pdf_not_upright");
+});

@@ -34,7 +34,11 @@ export function createStore({ dataDir, staticDir }) {
     const { PDFDocument } = await lib();
     if (type === "application/pdf") {
       const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-      const upright = await uprightPages(doc).catch(() => null);
+      // a PDF that needs redrawing and cannot be redrawn (e.g. protected) is refused: kept as is, its
+      // marks would land in the wrong place
+      const upright = await uprightPages(doc).catch((err) => {
+        throw Object.assign(new Error("pdf_not_upright"), { status: 400, keep: true, cause: err });
+      });
       return { pdf: upright ?? bytes, pages: doc.getPageCount() };
     }
     const doc = await PDFDocument.create();
@@ -50,21 +54,31 @@ export function createStore({ dataDir, staticDir }) {
 
   /**
    * Every position in a model is in points from the top-left of the page as it is seen. A page that
-   * is turned (/Rotate) or whose box does not start at 0,0 would put marks in the wrong place, so such
-   * a PDF is redrawn once, at upload, with upright pages that start at 0,0 (each page drawn as is
-   * inside a new page of the size it is seen at). PDFs that need nothing are kept byte for byte.
+   * is turned (/Rotate), whose visible box does not start at 0,0, or whose visible box (crop box) is
+   * smaller than its media box (public/fill.js writes in the media box) would put marks in the wrong
+   * place, so such a PDF is redrawn once, at upload, with upright pages whose only box is the visible
+   * one (each page drawn as is inside a new page of the size it is seen at). Form fields are flattened
+   * first, so their boxes and printed text stay; other annotations (links, notes) are not kept.
+   * PDFs that need nothing are kept byte for byte.
    */
   async function uprightPages(doc) {
     const { PDFDocument, degrees } = await lib();
     const pages = doc.getPages();
-    const needs = (p) => p.getRotation().angle % 360 !== 0 || p.getCropBox().x !== 0 || p.getCropBox().y !== 0;
+    const needs = (p) => {
+      const c = p.getCropBox();
+      const m = p.getMediaBox();
+      return p.getRotation().angle % 360 !== 0 || c.x !== 0 || c.y !== 0 || c.width !== m.width || c.height !== m.height;
+    };
     if (!pages.some(needs)) return null;
+    const form = doc.getForm();
+    if (form.getFields().length) form.flatten();
     const out = await PDFDocument.create();
     for (const src of pages) {
       const { x, y, width: w, height: h } = src.getCropBox();
       const r = ((src.getRotation().angle % 360) + 360) % 360;
-      const embedded = await out.embedPage(src, { left: x, bottom: y, right: x + w, top: y + h });
       const page = out.addPage(r % 180 ? [h, w] : [w, h]);
+      if (!src.node.Contents()) continue; // an empty page stays empty (pdf-lib cannot embed it)
+      const embedded = await out.embedPage(src, { left: x, bottom: y, right: x + w, top: y + h });
       // /Rotate turns the page clockwise when it is shown; drawPage turns counter-clockwise around (x, y)
       const at = { 0: [0, 0], 90: [0, w], 180: [w, h], 270: [h, 0] }[r] ?? [0, 0];
       page.drawPage(embedded, { x: at[0], y: at[1], width: w, height: h, rotate: degrees(-r) });
@@ -105,6 +119,7 @@ export function createStore({ dataDir, staticDir }) {
     source: (id) => readFile(join(dir(id), "source.pdf")),
     async create({ bytes, type, title }) {
       const { pdf, pages } = await toPdf(bytes, type).catch((err) => {
+        if (err.keep) throw err;
         throw Object.assign(new Error("unreadable_file"), { status: 400, cause: err });
       });
       const id = randomBytes(6).toString("hex");

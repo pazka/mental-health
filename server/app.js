@@ -112,6 +112,7 @@ const parseJson = (buf) => {
 
 export function createApp({ config, staticFiles, log, store, sessions, generator, now = () => performance.now() }) {
   let loginBusy = false;
+  let generateBody = false;
   const llm = () => !!generator?.enabled;
   const secureCookie = (req) => req.headers["x-forwarded-proto"] === "https";
 
@@ -255,13 +256,21 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
     }
     if (sub === "generate" && m === "POST") {
       if (!llm()) return json(res, 503, { error: "llm_not_configured" });
-      // one run at a time server-wide (memory); refused before the body is read
-      if (generator.busy()) return json(res, 409, { error: "busy" });
-      // the page images drawn by the owner's browser (see public/pages.js)
-      const body = parseJson(await readBody(req, config.maxGenerateBytes));
-      if (!isObj(body)) throw bad("bad_body");
-      const hint = typeof body.hint === "string" ? body.hint.slice(0, 2000) : undefined;
-      const meta = await generator.start(id, { hint, pages: body.pages });
+      // one run at a time server-wide (memory), refused before the body is read; `generateBody`
+      // covers the time a body is being read, before the run itself marks the server busy
+      const busy = generator.busy(id) ?? (generateBody ? "busy" : null);
+      if (busy) return json(res, 409, { error: busy });
+      generateBody = true;
+      let meta;
+      try {
+        // the page images drawn by the owner's browser (see public/pages.js)
+        const body = parseJson(await readBody(req, config.maxGenerateBytes));
+        if (!isObj(body)) throw bad("bad_body");
+        const hint = typeof body.hint === "string" ? body.hint.slice(0, 2000) : undefined;
+        meta = await generator.start(id, { hint, pages: body.pages });
+      } finally {
+        generateBody = false; // from here the run itself (if any) keeps the server busy
+      }
       return json(res, 202, meta);
     }
     return json(res, 405, { error: "method_not_allowed" });

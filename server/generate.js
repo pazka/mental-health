@@ -115,7 +115,7 @@ export function checkPages(pages, pageCount) {
   );
 }
 
-export function createGenerator({ config, store, log, client = new Anthropic({ apiKey: config.anthropicKey }) }) {
+export function createGenerator({ config, store, log, client = new Anthropic({ apiKey: config.anthropicKey, timeout: 15 * 60 * 1000, maxRetries: 1 }) }) {
   const running = new Set();
 
   async function examples() {
@@ -216,8 +216,8 @@ export function createGenerator({ config, store, log, client = new Anthropic({ a
         .finally(() => running.delete(id));
       return next;
     },
-    /** True while a run goes on: the route then refuses before reading a large body. */
-    busy: () => running.size > 0,
+    /** While a run goes on: why a new one is refused ("already_running" for this form, else "busy"). */
+    busy: (id) => (running.size ? (running.has(id) ? "already_running" : "busy") : null),
     /** After a restart nothing is running (also done without a key: server/main.js). */
     recover: () => store.recoverInterrupted(),
   };

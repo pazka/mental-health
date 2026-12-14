@@ -230,12 +230,13 @@ test("one run at a time on the whole server", async () => {
   const client = { beta: { messages: { stream: () => ({ finalMessage: async () => { await gate; return answer(fence(PIXEL_MODEL())); } }) } } };
   const gen = createGenerator({ config, store, log, client });
   await gen.start(a.id, { pages: pagesFor(1) });
-  assert.equal(gen.busy(), true);
+  assert.equal(gen.busy(b.id), "busy");
+  assert.equal(gen.busy(a.id), "already_running");
   await assert.rejects(gen.start(b.id, { pages: pagesFor(1) }), (e) => e.status === 409 && e.message === "busy");
   release();
   await settle(a.id);
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(gen.busy(), false);
+  assert.equal(gen.busy(b.id), null);
   await gen.start(b.id, { pages: pagesFor(1) });
   assert.equal((await settle(b.id)).meta.status, "ready");
 });
@@ -270,6 +271,17 @@ test("route: POST /generate answers 202, then 409 while running, 400 on bad page
     const cookie = login.headers.get("set-cookie").split(";")[0];
     const post = (id, body) => fetch(`${base}/api/forms/${id}/generate`, { method: "POST", headers: { cookie, ...SAME }, body });
     const meta = await newForm();
+    // while one body is still arriving, a second request is refused before its body is read
+    const { request } = await import("node:http");
+    const slow = request(`${base}/api/forms/${meta.id}/generate`, { method: "POST", headers: { cookie, ...SAME, "content-length": 1000 } });
+    slow.on("error", () => {});
+    slow.write("{");
+    await new Promise((r) => setTimeout(r, 100));
+    const early = await post((await newForm()).id, "{}");
+    assert.equal(early.status, 409);
+    assert.equal((await early.json()).error, "busy");
+    slow.destroy();
+    await new Promise((r) => setTimeout(r, 100));
     assert.equal((await post(meta.id, "[]")).status, 400);
     assert.equal((await post(meta.id, JSON.stringify({ pages: pagesFor(2) }))).status, 400);
     const ok = await post(meta.id, JSON.stringify({ hint: "x".repeat(5000), pages: pagesFor(1) }));

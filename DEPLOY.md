@@ -97,3 +97,10 @@ Image `ghcr.io/pazka/mental-health:vX.Y.Z` (distroless Node 26, uid 10001; the S
 Outbound: only `api.anthropic.com`, and only when the key is set and the owner presses "Créer le
 modèle" (images of the blank pages + example models, never answers). Without the key, none. Answers never reach the server; client-side the CSP blocks
 every other origin.
+
+Memory (limit 256m in compose, measured by QA on the hardened image): idle about 50 MiB; one model
+run with 16 MB of page images stays well under the limit, and runs are one at a time. Uploads are
+the heavy part: a 22 MB scan peaks at about 126 MiB, or 174 MiB when its pages are turned (it is
+redrawn upright at upload); two such uploads at once reach about 244 MiB, three at once can stop the
+container (it restarts; nothing on /data is lost, writes are atomic). This is a one-person tool:
+upload one large file at a time. Raise `mem_limit` if needed.

@@ -165,7 +165,7 @@ function renderNew() {
       location.hash = `#/f/${meta.id}`;
     } catch (err) {
       document.getElementById("error").textContent =
-        err.status === 413 ? "Fichier trop gros." : err.status === 415 ? "Seuls PDF, PNG et JPEG sont acceptés." : `Envoi impossible (${err.message}).`;
+        err.status === 413 ? "Fichier trop gros." : err.status === 415 ? "Seuls PDF, PNG et JPEG sont acceptés." : err.message === "pdf_not_upright" ? "Ce PDF a des pages tournées ou recadrées et ne peut pas être redressé (protégé ?). Enregistrez-le de nouveau (Imprimer en PDF) puis renvoyez-le." : `Envoi impossible (${err.message}).`;
       button.disabled = false;
     }
   });

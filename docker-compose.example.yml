@@ -21,7 +21,7 @@ services:
       - no-new-privileges:true
     user: "10001:10001"
     pids_limit: 64
-    mem_limit: 256m                       # uploads (25 MB) and import packs (32 MB) are read in memory
+    mem_limit: 256m                       # uploads (25 MB), import packs (32 MB) and page images (16 MB) are read in memory: DEPLOY.md §4
     volumes:
       - mental-health-data:/data
     healthcheck:
