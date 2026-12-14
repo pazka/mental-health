@@ -1,0 +1,190 @@
+/**
+ * How close a generated model is to a reference model of the same blank form (owner ask
+ * 2026-12-14: develop the model step with evals). Pure functions; the dataset (blank forms and their
+ * reference models) never enters the repository (CLAUDE.md), see eval/README.md.
+ *
+ * compare(generated, reference, { runs, seed }) -> { metrics, items, scores, pass }
+ *   structure   mark type, number of steps, questions, header fields
+ *   wording     each reference question matched to the generated one whose text is closest
+ *   choices     same choice values and labels, in the same order
+ *   totals      both models answered the same way (random answers, by choice position): equal totals
+ *   positions   distance in points between each answer mark and the reference one
+ */
+import { computeScore } from "../public/scoring.js";
+
+const items = (m) => (m.groups || []).flatMap((g) => (g.items || []).map((it) => ({ ...it, scale: it.choices || g.scale || m.scale || [] })));
+
+/** Text as printed, compared without case, accents, punctuation or spacing differences. */
+export function norm(s) {
+  return String(s ?? "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[’'`]/g, "'")
+    .replace(/[^a-z0-9']+/g, " ")
+    .trim();
+}
+
+/** 1 for the same text, 0 for nothing in common (Levenshtein on the normalized text). */
+export function similarity(a, b) {
+  const x = norm(a);
+  const y = norm(b);
+  if (x === y) return 1;
+  if (!x.length || !y.length) return 0;
+  let prev = Array.from({ length: y.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= x.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= y.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return 1 - prev[y.length] / Math.max(x.length, y.length);
+}
+
+/**
+ * Each reference question gets the generated one with the closest text, near the same position in
+ * the list (questions are numbered in order, so a match far from its place is a weak match).
+ * Greedy, best pairs first; a generated question is used once.
+ */
+export function matchItems(gen, ref) {
+  const pairs = [];
+  for (let r = 0; r < ref.length; r++) {
+    for (let g = 0; g < gen.length; g++) {
+      const text = similarity(gen[g].label ?? "", ref[r].label ?? "");
+      const place = 1 - Math.min(Math.abs(g / Math.max(gen.length, 1) - r / Math.max(ref.length, 1)) * 4, 1);
+      const num = ref[r].n !== undefined && String(gen[g].n) === String(ref[r].n) ? 1 : 0;
+      pairs.push({ r, g, s: 0.7 * text + 0.2 * place + 0.1 * num, text });
+    }
+  }
+  pairs.sort((a, b) => b.s - a.s);
+  const byRef = new Map();
+  const used = new Set();
+  for (const p of pairs) {
+    if (byRef.has(p.r) || used.has(p.g) || p.s < 0.35) continue;
+    byRef.set(p.r, p);
+    used.add(p.g);
+  }
+  return ref.map((_, r) => byRef.get(r) ?? null);
+}
+
+/** A small seeded generator, so a run can be repeated exactly. */
+function rng(seed) {
+  let s = seed >>> 0 || 1;
+  return () => {
+    s ^= s << 13;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    return (s >>> 0) / 2 ** 32;
+  };
+}
+
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const median = (xs) => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+};
+const ratio = (n, d) => (d ? n / d : 1);
+
+/** Pass marks for one form. A form passes when every metric reaches its mark. */
+export const THRESHOLDS = {
+  structure: 1, // mark type and question count exact
+  wording: 0.9, // share of questions whose text is at least 90 % the same
+  choices: 0.95, // share of questions with the same choices
+  totals: 0.95, // share of random answer sets giving the same totals
+  positions: 0.9, // share of answer marks within POSITION_TOLERANCE points
+};
+export const POSITION_TOLERANCE = 6; // points: about half a typical check box
+
+export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
+  const gi = items(gen);
+  const ri = items(ref);
+  const match = matchItems(gi, ri);
+
+  // structure
+  const structure = {
+    mark: gen.mark === ref.mark,
+    groups: [(gen.groups || []).length, (ref.groups || []).length],
+    questions: [gi.filter((i) => !i.free).length, ri.filter((i) => !i.free).length],
+    fields: [(gen.fields || []).length, (ref.fields || []).length],
+    scores: [(gen.scores || []).length, (ref.scores || []).length],
+  };
+  const structureOk = structure.mark && structure.questions[0] === structure.questions[1];
+
+  // wording and choices, per reference question
+  const perItem = ri.map((r, k) => {
+    const m = match[k];
+    const g = m ? gi[m.g] : null;
+    const sameChoices =
+      !!g &&
+      g.scale.length === r.scale.length &&
+      g.scale.every((c, i) => String(c.v) === String(r.scale[i].v) && similarity(c.label ?? "", r.scale[i].label ?? "") >= 0.8);
+    const d = g
+      ? r.opts.map((o, i) => (g.opts[i] ? dist([g.opts[i].x, g.opts[i].y ?? g.y], [o.x, o.y ?? r.y]) : Infinity))
+      : r.opts.map(() => Infinity);
+    return {
+      ref: r.id,
+      gen: g?.id ?? null,
+      text: m ? Math.round(m.text * 1000) / 1000 : 0,
+      choices: sameChoices,
+      page: g ? g.page === r.page : false,
+      dist: d.map((x) => (Number.isFinite(x) ? Math.round(x * 10) / 10 : null)),
+    };
+  });
+  const wording = ratio(perItem.filter((p) => p.text >= 0.9).length, perItem.length);
+  const choices = ratio(perItem.filter((p) => p.choices).length, perItem.length);
+  const allDist = perItem.flatMap((p) => p.dist.map((x) => (x === null ? Infinity : x)));
+  const positions = ratio(allDist.filter((x) => x <= POSITION_TOLERANCE).length, allDist.length);
+
+  // totals: the same answers (by choice position) on both models; each reference total is compared
+  // with the generated total whose label is closest
+  const refScores = ref.scores || [];
+  const genScores = gen.scores || [];
+  const scoreMatch = refScores.map((rs) => {
+    let best = null;
+    for (const gs of genScores) {
+      const s = similarity(gs.label, rs.label);
+      if (!best || s > best.s) best = { gs, s };
+    }
+    return best && best.s >= 0.5 ? best.gs : null;
+  });
+  const next = rng(seed);
+  let same = 0;
+  const diffs = [];
+  for (let run = 0; run < runs; run++) {
+    const ra = new Map();
+    const ga = new Map();
+    ri.forEach((r, k) => {
+      if (!r.scale.length || next() < 0.05) return; // some questions left unanswered
+      const pick = Math.floor(next() * r.scale.length);
+      ra.set(r.id, r.scale[pick].v);
+      const g = match[k] ? gi[match[k].g] : null;
+      if (g && g.scale[pick]) ga.set(g.id, g.scale[pick].v);
+    });
+    let ok = true;
+    refScores.forEach((rs, k) => {
+      const want = computeScore(ref, rs, ra)?.value ?? null;
+      const gs = scoreMatch[k];
+      const got = gs ? (computeScore(gen, gs, ga)?.value ?? null) : undefined;
+      const equal = got !== undefined && (want === null ? got === null : got !== null && Math.abs(got - want) < 1e-6);
+      if (!equal) {
+        ok = false;
+        if (diffs.length < 10) diffs.push({ run, score: rs.id, want, got: got ?? "missing" });
+      }
+    });
+    if (ok) same += 1;
+  }
+  const totals = refScores.length ? same / runs : genScores.length ? 0 : 1;
+
+  const metrics = {
+    structure: structureOk ? 1 : 0,
+    wording: round3(wording),
+    choices: round3(choices),
+    totals: round3(totals),
+    positions: round3(positions),
+    positionMedianPt: median(allDist.filter(Number.isFinite)),
+    unmatched: perItem.filter((p) => !p.gen).length,
+  };
+  const pass = Object.entries(THRESHOLDS).every(([k, t]) => metrics[k] >= t);
+  return { pass, metrics, structure, items: perItem, scores: { matched: scoreMatch.map((s) => s?.id ?? null), diffs } };
+}
+const round3 = (n) => Math.round(n * 1000) / 1000;

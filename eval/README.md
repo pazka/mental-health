@@ -1,0 +1,39 @@
+# Evals of the model step
+
+The model step (`server/generate.js`) is developed against evals: a private dataset of blank forms
+with reference models checked by hand. Each run sends every blank form through the real production
+path (upload into a store, pages drawn by pdf.js in Chromium, Claude, pixel → point conversion,
+validation and the correction round) and compares the model Claude writes with the reference
+(`eval/compare.js`):
+
+| Metric | What is compared | Pass mark |
+|---|---|---|
+| structure | mark type (cross / circle / text) and number of questions | exact |
+| wording | each reference question matched to the generated one with the closest text; text ≥ 90 % the same | 90 % of questions |
+| choices | same choice values and labels, same order | 95 % of questions |
+| totals | 50 random answer sets (by choice position) on both models: every total equal | 95 % of sets |
+| positions | each answer mark within 6 pt of the reference mark | 90 % of marks |
+
+Counts and totals only: the evals compare numbers, never any interpretation (CLAUDE.md).
+
+## Dataset (never in this repository)
+One folder per form: `blank.pdf` (or `.png` / `.jpg`), `reference.json` (a model that
+`public/model.js` accepts, positions in PDF points), optional `hint.txt` (what the owner would type in
+"Précision"). The runner refuses a dataset folder inside the repository. Reports are written to
+`<dataset>/reports/<time>/`: `report.md`, `report.json` (every question's text score, choices and
+distances, every total that differed) and each generated model.
+
+## Running
+```sh
+npm ci && npm run build
+node eval/run.mjs --data <dataset> --reference-only        # the dataset is sound (no API call)
+node eval/run.mjs --data <dataset> --dry-run                # the whole pipeline, Claude replaced by
+                                                            # the reference: must pass 100 %
+ANTHROPIC_API_KEY=… node eval/run.mjs --data <dataset> [--only stai,beck] [--examples 2] [--concurrency 2]
+```
+`--examples n`: as in the app, up to n other forms of the dataset are given to Claude as examples
+(never the form under test). `APP_LLM_MODEL` picks the model (default `claude-opus-5-5`). A full run
+costs one model step per form (Claude reads every page as an image), so run `--only` while iterating.
+The exit code is 0 only when every form passes.
+
+`test/compare.test.js` checks the comparison itself on made-up forms.

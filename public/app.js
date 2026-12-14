@@ -5,6 +5,7 @@
  */
 import { fillPdf } from "./fill.js";
 import { mountEditor } from "./editor.js";
+import { mountOriginal } from "./original.js";
 import { pagesForModel } from "./pages.js";
 import { allItems } from "./model.js";
 import { score } from "./scoring.js";
@@ -16,6 +17,7 @@ const states = new Map(); // id -> { answers: Map, fields: {}, extras: {} } (mem
 let session = { llm: false };
 let editor = null;
 let skipRoute = false; // the open position editor, if any (unsaved moves warn before leaving)
+let original = null; // the original-form panel of the open fill page
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -316,7 +318,7 @@ function itemBlock(spec, g, it, st, index) {
     : "";
   return `
     <fieldset class="item ${v !== undefined && !(Array.isArray(v) && !v.length) ? "done" : ""}" id="item-${esc(it.id)}" data-index="${index}">
-      <legend>${num !== "" ? `<span class="q-num">${esc(num)}</span>` : ""}${label}</legend>
+      <legend>${num !== "" ? `<span class="q-num">${esc(num)}</span>` : ""}${label}<button type="button" class="q-orig" data-orig-page="${esc(it.page)}" data-orig-y="${esc(it.y ?? it.opts?.[0]?.y ?? "")}" title="Voir cette question sur le formulaire original" aria-label="Voir la question ${esc(num || it.id)} sur le formulaire original">p. ${esc(it.page + 1)}</button></legend>
       <div class="opts ${it.choices ? "stack" : ""} n${choices.length}">${opts}</div>
       ${multi ? '<p class="hint">Vous pouvez en choisir plusieurs ; le chiffre le plus élevé compte.</p>' : ""}
       ${specify}
@@ -381,6 +383,7 @@ async function renderForm(id) {
       <h1>${esc(meta.title)} <small>${esc(meta.subtitle)}</small></h1>
       <p class="who">${esc(meta.who)}</p>
       <p>${esc(meta.goal)}</p>
+      <p><button type="button" class="ghost small" data-original>Voir le formulaire original</button></p>
     </header>
     <form id="qform" autocomplete="off" novalidate>
       ${fields.length ? `<section class="group ident"><h2>Informations du formulaire <small>(facultatif, recopiées sur le PDF)</small></h2><div class="fields">${fields.map((f) => fieldInput(f, st)).join("")}</div></section>` : ""}
@@ -407,6 +410,13 @@ async function renderForm(id) {
   renderSummary(spec, st);
 
   const form = document.getElementById("qform");
+  original?.destroy();
+  original = mountOriginal({ title: meta.title, sourceUrl: `/api/forms/${encodeURIComponent(id)}/source`, loadSource: () => loadSource(id) });
+  app.querySelector("[data-original]").addEventListener("click", () => original.open(0));
+  form.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-orig-page]");
+    if (b) original.open(+b.dataset.origPage, b.dataset.origY === "" ? undefined : +b.dataset.origY);
+  });
   form.addEventListener("input", (e) => onInput(e, spec, st));
   form.addEventListener("change", (e) => onInput(e, spec, st));
   app.querySelectorAll("[data-download]").forEach((b) => b.addEventListener("click", () => download(id, spec, meta, st, b)));
@@ -519,6 +529,8 @@ function route() {
     return;
   }
   editor = null;
+  original?.destroy();
+  original = null;
   const m = /^#\/(q|f|e)\/([a-f0-9]{12})$/.exec(location.hash);
   const views = { q: renderForm, f: renderDetails, e: renderEditor };
   const page = m ? views[m[1]](m[2]) : location.hash === "#/new" ? renderNew() : renderHome();

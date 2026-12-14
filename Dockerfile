@@ -12,6 +12,7 @@ COPY public ./public
 COPY scripts ./scripts
 COPY server ./server
 COPY test ./test
+COPY eval ./eval
 # build = public/ + pdf-lib (hash-checked) into dist/ + brotli/gzip twins; then the tests
 RUN npm run build && npm test && mkdir -p /data-empty/forms
 # What the server runs with: the Claude SDK and its dependencies only. pdf-lib and pdf.js are
