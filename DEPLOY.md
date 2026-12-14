@@ -29,23 +29,31 @@ repo's `HOSH_DEPLOY_KEY` and runs `hosh-deploy deploy mental-health vX.Y.Z` (hea
 - Redeploy / roll back: Actions → **deploy** → `vX.Y.Z`, `rollback` or `status`.
 - Repo variable `HOSH_AUTODEPLOY=false` stops auto-deploy after releases.
 
-## 1b. First install on the box (once; on-box session in an owner-opened sudo window)
-Box rules: `ACTIONS-LOG.md` intent BEFORE, result + revert AFTER; `smoke.sh` BEFORE and AFTER.
+## 1b. First install on the box (once; ONE owner command in an owner-opened sudo window)
+Box rules: the on-box Claude writes the `ACTIONS-LOG.md` intent and runs `smoke.sh` BEFORE, then the
+**owner** types (box tool `hosh-app-setup`, hosh-migration `11-BOX-STANDARD.md` §3b, hub AGENTS.md §13):
 ```sh
-sudo mkdir -p /srv/mental-health && sudo chmod 750 /srv/mental-health
-sudo bash -c 'cd /srv/mental-health && { [ -d .git ] || { git init -q && git remote add origin https://github.com/pazka/mental-health; }; } && git fetch -q --depth 1 origin tag v0.1.0 && git checkout -q v0.1.0'
-sudo bash -c 'cd /srv/mental-health && { [ -e mental-health.env ] || install -m 600 .env.example mental-health.env; }'
-# OWNER, at the keyboard (the password and the key are never seen by an agent, rule 9):
-sudo bash /srv/mental-health/scripts/set-password.sh /srv/mental-health/mental-health.env   # hashes with the image named in APP_IMAGE
-#   optional (stage 2): sudoedit /srv/mental-health/mental-health.env  ->  ANTHROPIC_API_KEY='…'
-sudo hosh-deploy register mental-health
-sudo hosh-deploy deploy mental-health v0.1.0
-ssh-keygen -q -t ed25519 -N '' -C hosh-deploy:mental-health -f /tmp/mental-health-deploy
-sudo bash /home/pazka/MIGRATION/scripts/setup-hosh-deploy.sh key mental-health /tmp/mental-health-deploy.pub
-gh secret set HOSH_DEPLOY_KEY -R pazka/mental-health < /tmp/mental-health-deploy && shred -u /tmp/mental-health-deploy /tmp/mental-health-deploy.pub
+sudo bash ~/MIGRATION/scripts/hosh-app-setup install mental-health v0.1.0
 ```
-Then add `svc_mental-health` to the box smoke harness (§3), `mental-health.hosh.it` in `TLS_HOSTS`,
-set the registry line to `live`, and test Actions → deploy → `status`.
+It checks out the tag in `/srv/mental-health` (750), makes `mental-health.env` (600) from
+`.env.example`, asks the owner the `# owner-input:` lines of `.env.example`, runs
+`hosh-deploy register mental-health`, binds the deploy key + sets `HOSH_DEPLOY_KEY`, starts the first
+deploy on GitHub (Actions → deploy → v0.1.0) and checks the live site. Safe to run again after a failure.
+
+Owner inputs (the password and the key are never seen by an agent, rule 9):
+- `APP_PASSWORD_HASH` (required): the login password, asked twice; `scripts/set-password.sh` hashes it
+  with the release image (`--network none`) and writes only the scrypt hash.
+- `ANTHROPIC_API_KEY` (optional, `sk-ant-…`, from console.anthropic.com → Settings → API keys):
+  enables "Créer le modèle" (stage 2). Without it, models are loaded as JSON.
+
+**Changing them later** (new password, new or removed key):
+`sudo bash ~/MIGRATION/scripts/hosh-app-setup secrets mental-health [APP_PASSWORD_HASH|ANTHROPIC_API_KEY]`
+asks again and redeploys the running tag through hosh-deploy (it also clears the login brake and the
+sessions, §2).
+
+Then the on-box Claude adds `svc_mental-health` to the box smoke harness (§3), `mental-health.hosh.it`
+in `TLS_HOSTS`, sets the registry line to `live`, adds `mental-health-data` to the backup set, and
+tests Actions → deploy → `status`.
 
 **Revert:** `cd /srv/mental-health && sudo docker compose --env-file mental-health.env down` +
 `sudo rm /root/hosh-deploy/edge/traefik/dynamic/mental-health.yml /etc/hosh-deploy/apps/mental-health.conf` +
