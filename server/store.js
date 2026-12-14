@@ -39,7 +39,7 @@ export function createStore({ dataDir, staticDir }) {
       const upright = await uprightPages(doc).catch((err) => {
         throw Object.assign(new Error("pdf_not_upright"), { status: 400, keep: true, cause: err });
       });
-      return { pdf: upright ?? bytes, pages: doc.getPageCount() };
+      return { pdf: upright ?? bytes, pages: doc.getPageCount(), redrawn: !!upright };
     }
     const doc = await PDFDocument.create();
     const img = type === "image/png" ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
@@ -50,6 +50,38 @@ export function createStore({ dataDir, staticDir }) {
     const page = doc.addPage([W, H]);
     page.drawImage(img, { x: 0, y: H - img.height * scale, width: img.width * scale, height: img.height * scale });
     return { pdf: Buffer.from(await doc.save()), pages: 1 };
+  }
+
+  /**
+   * Form fields drawn into their page, field by field, so a redraw keeps their boxes and text. A
+   * widget without an appearance (an empty signature field) or not shown on any page is skipped:
+   * it shows nothing today either. pdf-lib's form.flatten() stops at the first such widget.
+   */
+  async function flattenFields(doc) {
+    const { pushGraphicsState, popGraphicsState, translate, drawObject } = await lib();
+    const form = doc.getForm();
+    const fields = form.getFields();
+    if (!fields.length) return;
+    try {
+      form.updateFieldAppearances();
+    } catch {
+      // the appearances already in the file are used
+    }
+    for (const field of fields) {
+      for (const widget of field.acroField.getWidgets()) {
+        try {
+          const ref = doc.context.getObjectRef(widget.dict);
+          const page = form.findWidgetPage(widget);
+          // only what a viewer shows: the widget must be listed in its page's annotations
+          if (!ref || !page.node.Annots()?.asArray().includes(ref)) continue;
+          const key = page.node.newXObject("FlatWidget", form.findWidgetAppearanceRef(field, widget));
+          const r = widget.getRectangle();
+          page.pushOperators(pushGraphicsState(), translate(r.x, r.y), drawObject(key), popGraphicsState());
+        } catch {
+          // nothing to draw for this widget
+        }
+      }
+    }
   }
 
   /**
@@ -67,11 +99,11 @@ export function createStore({ dataDir, staticDir }) {
     const needs = (p) => {
       const c = p.getCropBox();
       const m = p.getMediaBox();
-      return p.getRotation().angle % 360 !== 0 || c.x !== 0 || c.y !== 0 || c.width !== m.width || c.height !== m.height;
+      const off = (a, b) => Math.abs(a - b) > 0.5; // sub-point differences change nothing visible
+      return p.getRotation().angle % 360 !== 0 || off(c.x, 0) || off(c.y, 0) || off(c.width, m.width) || off(c.height, m.height);
     };
     if (!pages.some(needs)) return null;
-    const form = doc.getForm();
-    if (form.getFields().length) form.flatten();
+    await flattenFields(doc);
     const out = await PDFDocument.create();
     for (const src of pages) {
       const { x, y, width: w, height: h } = src.getCropBox();
@@ -118,7 +150,7 @@ export function createStore({ dataDir, staticDir }) {
     },
     source: (id) => readFile(join(dir(id), "source.pdf")),
     async create({ bytes, type, title }) {
-      const { pdf, pages } = await toPdf(bytes, type).catch((err) => {
+      const { pdf, pages, redrawn } = await toPdf(bytes, type).catch((err) => {
         if (err.keep) throw err;
         throw Object.assign(new Error("unreadable_file"), { status: 400, cause: err });
       });
@@ -129,7 +161,7 @@ export function createStore({ dataDir, staticDir }) {
       const meta = { id, title: title || "Formulaire sans titre", status: "uploaded", example: false, pages, createdAt: now, updatedAt: now };
       await atomic(join(d, "source.pdf"), pdf);
       await atomic(join(d, "meta.json"), JSON.stringify(meta));
-      return meta;
+      return redrawn ? { ...meta, redrawn } : meta; // redrawn: not stored, for the log
     },
     async saveModel(id, model) {
       const { meta } = await this.get(id);

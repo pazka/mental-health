@@ -125,7 +125,10 @@ async function renderHome() {
       forms.clear();
       setTimeout(route, 600);
     } catch (err) {
-      out.textContent = `Import impossible (${err.message}).`;
+      out.textContent =
+        err.message === "pdf_not_upright"
+          ? "Import impossible : un PDF du paquet a des pages tournées ou recadrées et ne peut pas être redressé (protégé ?)."
+          : `Import impossible (${err.message}).`;
     }
   });
   window.scrollTo(0, 0);

@@ -235,7 +235,8 @@ test("one run at a time on the whole server", async () => {
   await assert.rejects(gen.start(b.id, { pages: pagesFor(1) }), (e) => e.status === 409 && e.message === "busy");
   release();
   await settle(a.id);
-  await new Promise((r) => setTimeout(r, 0));
+  // the slot is freed once the run's last write is done, a moment after the status shows "ready"
+  for (let i = 0; i < 200 && gen.busy(b.id); i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(gen.busy(b.id), null);
   await gen.start(b.id, { pages: pagesFor(1) });
   assert.equal((await settle(b.id)).meta.status, "ready");

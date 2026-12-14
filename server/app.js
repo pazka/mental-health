@@ -196,7 +196,7 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
         throw bad("bad_title");
       }
       const meta = await store.create({ bytes: await readBody(req, config.maxUploadBytes), type, title });
-      log.info("form_uploaded", "form uploaded", { pages: meta.pages, type });
+      log.info("form_uploaded", "form uploaded", { pages: meta.pages, type, redrawn: !!meta.redrawn });
       return json(res, 201, meta);
     }
     if (pathname === "/api/import" && m === "POST") {
@@ -210,6 +210,8 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
       try {
         for (const f of list) {
           const meta = await store.create({ bytes: Buffer.from(f.pdf, "base64"), type: "application/pdf", title: String(f.model.title ?? "").slice(0, 200) });
+          // a pack model is positioned on the PDF as it was: a redraw (turned or cropped pages) may move it
+          if (meta.redrawn) log.warn("form_redrawn", "imported PDF was made upright: check its positions in the editor", { pages: meta.pages });
           try {
             await store.saveModel(meta.id, f.model);
             await store.updateMeta(meta.id, { example: f.example === true });
@@ -331,6 +333,7 @@ export function createApp({ config, staticFiles, log, store, sessions, generator
       if (!serveStatic(staticFiles, req, res, pathname, onReadError)) json(res, 404, { error: "not_found" }, req.method);
     } catch (err) {
       if (err.status && err.status < 500) {
+        if (err.cause) log.warn("request_refused", "request refused", { req_id: reqId, route, error: err.message, ...errField(err.cause, [req.url, pathname]) });
         if (!res.headersSent) json(res, err.status, { error: err.message, ...(err.details ? { details: err.details } : {}) });
         return;
       }
