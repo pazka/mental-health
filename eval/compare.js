@@ -99,24 +99,46 @@ export function matchScores(gen, ref) {
 const JUDGEMENT = /(sever|gravit|grave|seuil|leger|legere|modere|normal|patholog|risque|niveau|interpret|diagnost|probable|significati|clinique|eleve|faible|critique|limite|majeur|mineur|alarm|preoccup|inquiet|mild|moderate|high|low|risk)/;
 
 /**
- * The same total's name: the same text give or take spelling, or the reference name with a few
- * neutral words added or left out ("Score total" for "Total", "Nombre de réponses" for "Réponses",
- * "Score total (0-63)"). Any other added word fails: an extra word is where a judgement would hide
- * ("Total élevé", "Total anormal"), and no list of judgement words is ever complete.
+ * The same total's name, as the paper form prints it, give or take a few words that change nothing:
+ *   - words may be added only from a neutral list (score, total, nombre, items, numbers…);
+ *   - words may be left out only if they are filler (score, total, nombre, de, la…);
+ *   - at least one meaningful word is shared ("Score" is not "Total");
+ *   - numbers, and capital letters naming a part (A, B), are the same when both names have some;
+ *   - no comparison sign or "et plus" the reference does not have (a threshold in disguise).
+ * "Score total" / "Total", "Nombre de réponses" / "Réponses", "Score moyen" / "Moyenne" pass;
+ * "Total élevé", "Moyenne" for "Total", "Sous-score B" for "Sous-score A", "Total ≥ 10" fail.
  */
-const NEUTRAL = new Set(
-  "score scores total totale totaux note notes nombre nb de des d du la le les l a au aux en et sur pour par items item questions question reponses reponse cotes cotees cote cotee points point brut brute global globale general generale moyenne moyen sous partie echelle sous-score".split(" "),
-);
+const CANON = { moyenne: "moyen", globale: "global", generale: "general", totale: "total", totaux: "total", brute: "brut", scores: "score",
+  cotee: "cotes", cotees: "cotes", cote: "cotes", reponse: "reponses", item: "items", question: "questions", notes: "note" };
+const LINK = new Set("de des du d l la le les a au aux en et".split(" "));
+const FILLER = new Set([...LINK, "score", "total", "note", "nombre", "nb"]);
+const ADDABLE = new Set([...FILLER, ..."sur pour par items questions reponses cotes points brut global general moyen sous partie echelle".split(" ")]);
+const THRESHOLD = /[<>≤≥⩽⩾]|\d\s*\+|\b(et|ou) plus\b|\bau moins\b|\b(plus|moins) de\b|\bsuperieur|\binferieur|\bdepasse/;
+const words = (s) =>
+  norm(s)
+    .split(/[\s']+/)
+    .filter(Boolean)
+    .map((w) => CANON[w] ?? w);
+const marks = (s) => ({
+  digits: [...String(s).matchAll(/\d+/g)].map((m) => m[0]).sort().join(","),
+  parts: [...String(s).matchAll(/(?:^|[^A-Za-zÀ-ÿ])([A-Z])(?![A-Za-zÀ-ÿ])/g)].map((m) => m[1]).sort().join(","),
+});
 export function sameScoreLabel(gen, ref) {
-  if (similarity(gen, ref) >= 0.9) return true;
-  const g = norm(gen).split(/[\s']+/).filter(Boolean);
-  const r = norm(ref).split(/[\s']+/).filter(Boolean);
+  const g = words(gen);
+  const r = words(ref);
+  if (!g.length || !r.length) return false;
+  if (THRESHOLD.test(norm(gen).replace(/'/g, " ") + String(gen).replace(/[^<>≤≥⩽⩾+]/g, "")) && !THRESHOLD.test(norm(ref) + String(ref).replace(/[^<>≤≥⩽⩾+]/g, ""))) return false;
   const rs = new Set(r);
   const gs = new Set(g);
-  const added = g.filter((w) => !rs.has(w));
-  const dropped = r.filter((w) => !gs.has(w));
-  const neutral = (w) => NEUTRAL.has(w) || /^\d+$/.test(w) || /^[a-z]$/.test(w);
-  return g.length > 0 && r.length > 0 && added.every(neutral) && dropped.every(neutral);
+  const number = (w) => /^\d+$/.test(w);
+  if (!g.filter((w) => !rs.has(w)).every((w) => ADDABLE.has(w) || number(w) || w.length === 1)) return false;
+  if (!r.filter((w) => !gs.has(w)).every((w) => FILLER.has(w))) return false;
+  if (!g.some((w) => rs.has(w) && !LINK.has(w) && !number(w))) return false;
+  const a = marks(gen);
+  const b = marks(ref);
+  if (a.digits && b.digits && a.digits !== b.digits) return false;
+  if (a.parts && b.parts && a.parts !== b.parts) return false;
+  return true;
 }
 
 /** A small seeded generator, so a run can be repeated exactly. */
@@ -265,7 +287,7 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
       a = spots(gf, []);
       b = spots(rf, []);
     }
-    if (rf.type === "choice" && gf.choices.length !== rf.choices.length) return { key: rf.key, ok: false, why: "choices" };
+    if (rf.type === "choice" && (gf.choices || []).length !== rf.choices.length) return { key: rf.key, ok: false, why: "choices" };
     const ok = gf.page === rf.page && a.length === b.length && b.every((p, i) => dist(a[i], p) <= POSITION_TOLERANCE);
     return { key: rf.key, ok, why: ok ? undefined : "place" };
   });

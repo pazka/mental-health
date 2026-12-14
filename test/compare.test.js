@@ -222,3 +222,24 @@ test("choice header fields: paired by label; other value codes with the same lab
   labels.fields[2].choices = [{ v: "F", label: "Homme", x: 100 }, { v: "H", label: "Femme", x: 160 }];
   assert.ok(compare(labels, ref).metrics.fields < 1);
 });
+
+test("total names: no swap between neutral names, parts and numbers kept, no threshold", () => {
+  for (const [g, r] of [
+    ["Moyenne", "Total"], ["Nombre de réponses", "Total"], ["Score", "Total"], ["Points", "Total"], ["Réponses", "Total"], ["Total", "Réponses"],
+    ["Sous-score B", "Sous-score A"], ["Items cotés 0 ou 1", "Items cotés 2 ou 3"], ["Score sur 10", "Score sur 63"],
+    ["Total ≥ 10", "Total"], ["Total > 10", "Total"], ["Total 10+", "Total"], ["Total 10 et plus", "Total"], ["Total (pire)", "Total"],
+  ]) assert.equal(sameScoreLabel(g, r), false, `${g} / ${r}`);
+  for (const [g, r] of [["Score total (0-63)", "Total"], ["Total /30", "Total"], ["Score moyen", "Moyenne"], ["Note globale", "Score global"], ["Total des réponses", "Total"]]) {
+    assert.equal(sameScoreLabel(g, r), true, `${g} / ${r}`);
+  }
+});
+
+test("two totals whose names are swapped fail, even with the right calculations", () => {
+  const g = REF();
+  [g.scores[0].label, g.scores[1].label] = [g.scores[1].label, g.scores[0].label];
+  const r = compare(g, REF());
+  assert.equal(r.pass, false);
+  const both = REF();
+  both.scores[1].label = "Total";
+  assert.equal(compare(both, REF()).pass, false);
+});
