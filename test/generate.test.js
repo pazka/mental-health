@@ -337,10 +337,35 @@ test("withText: references become the blocks' text, word for word; text written 
   const bad = REFS_MODEL();
   bad.groups[0].items[0].label = "@p0b1 @p0b99";
   bad.groups[0].intro = "@p3b0";
-  const r = withText(bad, withBlocks());
+  let r = withText(bad, withBlocks());
   assert.equal(r.problems.length, 2);
   assert.match(r.problems.join(" "), /p0b99/);
   assert.match(r.problems.join(" "), /p3b0/);
+  const elsewhere = PIXEL_MODEL();
+  elsewhere.scale[0].label = "@p0b1";
+  elsewhere.fields[0].label = "@p0b0";
+  elsewhere.groups[0].title = "@p0b2";
+  elsewhere.scores[0].label = "Total @p0b3";
+  r = withText(elsewhere, withBlocks());
+  assert.equal(r.problems.length, 4, r.problems.join("\n"));
+  assert.ok(r.problems.every((p) => /ne vont que dans/.test(p)));
+  // two questions merged: the second one's block is taken twice
+  const merged = REFS_MODEL();
+  merged.groups[0].items[0].label = "Je range ma chambre le lundi. J’arrose les plantes.";
+  r = withText(merged, withBlocks());
+  assert.deepEqual(r.unprinted, ["a1"], "runs into the block of numbered question 2");
+  const shared = REFS_MODEL();
+  shared.groups[0].items[1].label = "@p0b2";
+  assert.match(withText(shared, withBlocks()).problems.join(" "), /bloc p0b2 est déjà pris par a1/);
+  // the same wording printed in two parts: each question takes the copy at its own place
+  const pages = withBlocks();
+  pages[0].blocks.push({ id: "p0b4", x: 100, y: 900, w: 300, h: 20, text: "2. J’arrose les plantes." });
+  const again = PIXEL_MODEL();
+  again.groups[0].items[0].label = "Je range ma chambre le lundi.";
+  again.groups[0].items[1].label = "J’arrose les plantes.";
+  again.groups[0].items.push({ ...again.groups[0].items[1], id: "a3", n: 2, y: 900, label: "J’arrose les plantes." });
+  r = withText(again, pages);
+  assert.deepEqual([r.problems, r.unprinted], [[], []]);
 });
 
 test("checkPages: text blocks are optional, of their own page, short and well formed", () => {

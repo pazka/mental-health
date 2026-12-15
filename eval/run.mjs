@@ -150,9 +150,12 @@ const coverage = {};
  */
 function asBlockRefs(model, pages, slug) {
   const all = (pages || []).flatMap((p) => (p.blocks || []).map((b) => ({ ...b, page: p.page })));
-  const find = (text, n, page) => {
+  const find = (text, n, page, y) => {
     const pool = page === undefined ? all : all.filter((b) => b.page === page || b.page === page + 1);
-    for (let i = 0; i < pool.length; i++) {
+    // starting from the closest block first: a text printed twice is taken at its own place
+    const order = [...pool.keys()];
+    if (Number.isFinite(y)) order.sort((a, b) => (pool[a].page !== page) - (pool[b].page !== page) || Math.abs(pool[a].y - y) - Math.abs(pool[b].y - y));
+    for (const i of order) {
       const start = pool[i];
       const seq = [start];
       if (sameWords(joinBlocks(seq.map((b) => b.text), n), text)) return seq;
@@ -184,7 +187,7 @@ function asBlockRefs(model, pages, slug) {
     for (const it of g.items) {
       if (!it.label) continue; // a free row: its wording is typed by the person
       total++;
-      const seq = find(it.label, it.n, it.page);
+      const seq = find(it.label, it.n, it.page, it.y);
       if (seq) (it.label = seq.map((b) => `@${b.id}`).join(" ")), found++;
       // not as whole blocks (answer words on the same line): written out, checked by the server
       else if (all.length && printedIn(it.label, all.filter((b) => b.page === it.page || b.page === it.page + 1), (it.choices || g.scale || model.scale || []).map((c) => c.label))) found++;

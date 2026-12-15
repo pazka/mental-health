@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { blockRefs, blocksFromItems, joinBlocks, printedIn } from "../public/textblocks.js";
+import { blockRefs, blocksFromItems, joinBlocks, printedBlocks, printedIn } from "../public/textblocks.js";
 
 const run = (str, x, y, w, h = 20) => ({ str, x, y, w, h });
 
@@ -47,7 +47,10 @@ test("joinBlocks: one space between blocks, none after a hyphen, the printed num
   assert.equal(joinBlocks(["12) A-t-", "il/elle déjà parlé ?"], 12), "A-t-il/elle déjà parlé ?");
   assert.equal(joinBlocks(["A. Je ne range pas"], "A"), "Je ne range pas");
   assert.equal(joinBlocks(["12 kilos de pommes"], 1), "12 kilos de pommes", "another number stays");
-  assert.equal(joinBlocks(["1 jour sur 2"], 1), "jour sur 2", "the printed number, even without a dot");
+  assert.equal(joinBlocks(["1 Votre jour"], 1), "Votre jour", "a number without a dot, before a capital");
+  assert.equal(joinBlocks(["1 fois par jour"], 1), "1 fois par jour", "a number that is part of the text");
+  assert.equal(joinBlocks(["A quel âge ?"], "A"), "A quel âge ?", "a letter without punctuation is a word");
+  assert.equal(joinBlocks(["Fatigue -", "épuisement"]), "Fatigue - épuisement");
   assert.equal(joinBlocks(["Consigne :", "cochez."]), "Consigne : cochez.");
   assert.equal(joinBlocks(["6 * : Je bois du thé."], 6), "Je bois du thé.");
   assert.equal(joinBlocks(["Je plie souvent", "mes chemises *"], 3), "Je plie souvent mes chemises", "a final scoring mark");
@@ -76,4 +79,64 @@ test("printedIn: whole blocks in a row, the printed number and a final * aside; 
   assert.equal(printedIn("Était-il content ?", line), false, "without the question's choices");
   assert.equal(printedIn("Était-il content ?", line, ["Oui", "Non"]), true);
   assert.equal(printedIn("Était-il", line, ["Oui", "Non"]), false, "cut before the answer words");
+});
+
+test("printedIn: a missing first word is not a printed number; a cut at the end of a line or two merged questions are caught", () => {
+  const page = [
+    { text: "Je plie mes chemises le soir.", x: 100, y: 100, h: 20 },
+    { text: "Il pleut sur le balcon.", x: 100, y: 140, h: 20 },
+    { text: "A. Le chat dort.", x: 100, y: 180, h: 20 },
+    { text: "IV. Le chien court.", x: 100, y: 220, h: 20 },
+    { text: "7. Je range les assiettes", x: 100, y: 260, h: 20 },
+    { text: "(et les verres) avant le dîner.", x: 140, y: 285, h: 20 },
+    { text: "8. Je lave la voiture", x: 100, y: 320, h: 20 },
+    { text: "le dimanche.", x: 140, y: 345, h: 20 },
+    { text: "9. Je lis.", x: 100, y: 380, h: 20 },
+  ];
+  for (const t of ["plie mes chemises le soir.", "pleut sur le balcon.", "chat dort.", "Je range les assiettes", "Je lave la voiture", "Je lave la voiture le dimanche. 9. Je lis."]) {
+    assert.equal(printedIn(t, page), false, t);
+  }
+  for (const t of ["Je plie mes chemises le soir.", "Le chat dort.", "Le chien court.", "Je range les assiettes (et les verres) avant le dîner.", "Je lave la voiture le dimanche.", "Je lis."]) {
+    assert.equal(printedIn(t, page), true, t);
+  }
+});
+
+test("printedIn: only the line below on the same page can go on with the text", () => {
+  const two = [
+    { id: "p0b0", text: "Je lis le soir.", x: 100, y: 100, h: 20 },
+    { id: "p1b0", text: "de la page suivante", x: 100, y: 110, h: 20 },
+  ];
+  assert.equal(printedIn("Je lis le soir.", two), true);
+  const apart = [
+    { id: "p0b0", text: "1.", x: 60, y: 100, h: 20 },
+    { id: "p0b1", text: "Je lis le soir.", x: 100, y: 100, h: 20 },
+    { id: "p0b2", text: "2.", x: 60, y: 130, h: 20 },
+    { id: "p0b3", text: "j'écris le matin.", x: 100, y: 130, h: 20 },
+  ];
+  assert.equal(printedIn("Je lis le soir.", apart), true, "the next question's number printed apart");
+  apart.splice(2, 1);
+  assert.equal(printedIn("Je lis le soir.", apart), false, "without it, the line goes on");
+});
+
+test("printedIn: repeated blocks do not make it slow", () => {
+  const blocks = ["0", "0 0", "0 0 0", "0 0 0 0"].map((text) => ({ text }));
+  const started = Date.now();
+  assert.equal(printedIn(`${"0 ".repeat(200)}1`, blocks), false);
+  assert.ok(Date.now() - started < 1000);
+});
+
+test("printedBlocks: the blocks a text is printed in, in order", () => {
+  const page = [
+    { id: "p0b0", text: "1. Je range les assiettes", x: 100, y: 100, h: 20 },
+    { id: "p0b1", text: "Oui", x: 400, y: 100, h: 20 },
+    { id: "p0b2", text: "avant le dîner.", x: 140, y: 125, h: 20 },
+  ];
+  assert.deepEqual(printedBlocks("Je range les assiettes avant le dîner.", page).map((b) => b.id), ["p0b0", "p0b2"]);
+  assert.equal(printedBlocks("Je range les verres", page), null);
+  assert.deepEqual(printedBlocks("", page), []);
+  const twice = [
+    { id: "p0b0", text: "Arrive tard.", x: 100, y: 100, h: 20 },
+    { id: "p0b1", text: "Arrive tard.", x: 100, y: 600, h: 20 },
+  ];
+  assert.deepEqual(printedBlocks("Arrive tard.", twice, [], { page: 0, y: 590 }).map((b) => b.id), ["p0b1"], "the one at the question's place");
 });

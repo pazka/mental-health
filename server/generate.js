@@ -18,7 +18,7 @@ import Anthropic from "@anthropic-ai/sdk";
 
 import { MAX_PAGE_B64 } from "../dist/geometry.js";
 import { validateModel } from "../dist/model.js";
-import { MAX_BLOCK_CHARS, MAX_BLOCKS, blockRefs, joinBlocks, printedIn } from "../dist/textblocks.js";
+import { MAX_BLOCK_CHARS, MAX_BLOCKS, blockRefs, joinBlocks, printedBlocks } from "../dist/textblocks.js";
 
 const MAX_PAGES = 12;
 /** An error whose message is written for the owner and shown on the form. */
@@ -116,13 +116,26 @@ export function withText(model, pages) {
   const problems = [];
   const unprinted = [];
   const near = (page) => pages.filter((p) => page === undefined || p.page === page || p.page === page + 1).flatMap((p) => p.blocks || []);
-  const resolve = (s, where, page, n, name, tails = []) => {
+  // each block belongs to one text: a question that takes the next one's blocks merges two questions
+  const owner = new Map();
+  const claim = (ids, name, where) => {
+    for (const id of ids) {
+      const other = owner.get(id);
+      if (other && other !== name) problems.push(`${where} : le bloc ${id} est déjà pris par ${other} (deux textes réunis ?)`);
+      else owner.set(id, name);
+    }
+  };
+  const resolve = (s, where, page, n, name, tails = [], place = null) => {
     const ids = blockRefs(s);
     if (!ids) {
       const blocks = near(page);
-      if (blocks.length && s.trim() && !printedIn(s, blocks, tails)) unprinted.push(name);
+      if (!blocks.length || !s.trim()) return s;
+      const used = printedBlocks(s, blocks, tails, place);
+      if (used) claim(used.map((b) => b.id).filter(Boolean), name, where);
+      else unprinted.push(name);
       return s;
     }
+    if (ids.every((id) => byId.has(id))) claim(ids, name, where);
     const missing = ids.filter((id) => !byId.has(id));
     if (missing.length) {
       problems.push(`${where} : bloc inconnu ${missing.slice(0, 3).join(", ")}`);
@@ -133,14 +146,29 @@ export function withText(model, pages) {
     }
     return joinBlocks(ids.map((id) => byId.get(id).text), n);
   };
+  // block references belong in question labels and introductions only: elsewhere they would stay
+  // as "@p0b3" on the screen and the PDF
+  const misplaced = (s, where) => {
+    if (typeof s === "string" && /@p\d+b\d+/.test(s)) problems.push(`${where} : les références de blocs (@pXbY) ne vont que dans "label" des questions et "intro" des groupes ; écris ce texte`);
+  };
+  const choiceLists = [model?.scale, ...(Array.isArray(model?.groups) ? model.groups.flatMap((g) => [g?.scale, ...(Array.isArray(g?.items) ? g.items.map((it) => it?.choices) : [])]) : [])];
+  for (const list of choiceLists) for (const c of Array.isArray(list) ? list : []) misplaced(c?.label, `choix « ${String(c?.label).slice(0, 40)} »`);
+  for (const f of Array.isArray(model?.fields) ? model.fields : []) {
+    misplaced(f?.label, `champ ${f?.key ?? "?"}`);
+    for (const c of Array.isArray(f?.choices) ? f.choices : []) misplaced(c?.label, `champ ${f?.key ?? "?"}, choix`);
+  }
+  for (const s of Array.isArray(model?.scores) ? model.scores : []) misplaced(s?.label, `total ${s?.id ?? "?"}`);
+  for (const key of ["title", "subtitle", "who", "goal"]) misplaced(model?.[key], key);
+  if (model?.comment) misplaced(model.comment.label, "commentaire");
   for (const [gi, g] of (Array.isArray(model?.groups) ? model.groups : []).entries()) {
     if (!g || typeof g !== "object") continue;
+    misplaced(g.title, `groupe ${gi + 1}, titre`);
     if (typeof g.intro === "string") g.intro = resolve(g.intro, `groupe ${gi + 1}, intro`, undefined, undefined, `intro ${gi + 1}`);
     for (const it of Array.isArray(g.items) ? g.items : []) {
       if (!it || typeof it.label !== "string") continue;
       const choices = [it.choices, g.scale, model.scale].find(Array.isArray) || [];
       const tails = choices.map((c) => (c && typeof c.label === "string" ? c.label : "")).filter(Boolean);
-      it.label = resolve(it.label, `question ${it.id ?? "?"}`, it.page, it.n, String(it.id ?? "?"), tails);
+      it.label = resolve(it.label, `question ${it.id ?? "?"}`, it.page, it.n, String(it.id ?? "?"), tails, { page: it.page, y: it.y });
     }
   }
   return { model, problems, unprinted };

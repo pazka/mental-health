@@ -72,11 +72,14 @@ export function blockRefs(s) {
  */
 export function joinBlocks(texts, n) {
   let s = "";
-  for (const t of texts) s += !s ? t : /-$/.test(s) ? t : ` ${t}`;
+  // no space after a hyphen that ends a word at the end of a line ("A-t-" + "il"); "Fatigue -" keeps one
+  for (const t of texts) s += !s ? t : /\S-$/.test(s) ? t : ` ${t}`;
   s = s.replace(/\s+/g, " ").trim();
   if (n !== undefined && n !== null && String(n) !== "") {
     const num = String(n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    s = s.replace(new RegExp(`^${num}\\s*\\*?\\s*[.):-]?\\s+`), "");
+    // with its punctuation ("12.", "A)", "6 * :"); a number without any only before a capital ("1 Votre")
+    s = s.replace(new RegExp(`^${num}\\s*\\*?\\s*[.):-]\\s+`), "");
+    if (/^\d+$/.test(String(n))) s = s.replace(new RegExp(`^${num}\\s+(?=\\p{Lu})`, "u"), "");
   }
   return s.replace(/\s\*$/, "");
 }
@@ -94,20 +97,37 @@ export function flat(s) {
     .trim();
 }
 
-// what may come before a text in its first block: a printed number ("12. ", "A. ", "6 * : ", "b) ")
-// or a one-word heading ("Instructions : ")
-const NUMBER_PREFIX = /^(?:[A-Za-z]?\d{0,3}[A-Za-z]?\s*\*?\s*[.):-]?|\p{L}+\s*:)\s*$/u;
+// what may come before a text in its first block: a printed number ("12. ", "12 ", "6 * : ", "3a)"),
+// a letter or roman numeral with its punctuation ("A. ", "b) ", "IV. "), or a one-word heading
+// ("Instructions : "). Never a word alone: "Je" or "Le" is part of the text.
+const NUMBER_PREFIX = /^(?:\d{1,3}[a-z]?\s*\*?\s*[.):-]?|[A-Za-z]\s*[.)]|[IVXivx]{1,5}\s*[.)]|\p{L}{3,}\s*:)\s*$/u;
+// a block that starts another question ("4. ", "12) "): a text running into it merges two questions
+const STARTS_QUESTION = /^\d{1,3}\s*[.)]\s/;
+const NUMBER_ALONE = /^(?:\d{1,3}[a-z]?|[A-Za-z]|[IVXivx]{1,5})\s*\*?\s*[.):-]?$/;
+// a line that goes on with the sentence above it
+const GOES_ON = /^[\p{Ll}(]/u;
 
 /**
  * True when `text` is printed on the page as is: whole blocks one after the other (any order of
  * blocks, so answer columns between the lines do not matter), the first one possibly starting with
  * the question's printed number, the last one possibly ending with a lone "*" or with the answer
- * words printed on the question's line (`tails`: its choice labels, "Oui", "Non"). A text Claude
- * wrote itself is checked this way, so a reworded or cut question is caught.
+ * words printed on the question's line (`tails`: its choice labels, "Oui", "Non"). It is not printed
+ * as is when it stops where the next line of the same column goes on with the sentence (lower case
+ * or "(" first), or when it runs into a block that starts another numbered question. A text Claude
+ * wrote itself is checked this way, so a reworded, cut or merged question is caught.
  */
 export function printedIn(text, blocks, tails = []) {
+  return printedBlocks(text, blocks, tails) !== null;
+}
+
+/**
+ * The blocks `text` is printed in (see printedIn), in order, or null when it is not printed as is.
+ * `near` ({ page, y }, the question's place in pixels) makes the closest blocks tried first, so a
+ * text printed twice (the same question in two parts) is found at its own place.
+ */
+export function printedBlocks(text, blocks, tails = [], near = null) {
   const L = flat(text);
-  if (!L) return true;
+  if (!L) return [];
   const ends = tails.map(flat).filter(Boolean);
   // what may follow the text at the end of its last block: answer words, in any number
   const tailOnly = (rest) => {
@@ -119,24 +139,41 @@ export function printedIn(text, blocks, tails = []) {
     }
     return !r;
   };
-  const texts = [...new Set(blocks.map((b) => flat(b.text)).filter(Boolean))];
+  const list = blocks.map((b) => ({ ...b, flat: flat(b.text), page: /^p(\d+)b/.exec(b.id ?? "")?.[1] })).filter((b) => b.flat);
+  if (near && Number.isFinite(near.y)) {
+    const far = (b) => (b.page !== undefined && Number(b.page) !== near.page ? 1e6 : 0) + (Number.isFinite(b.y) ? Math.abs(b.y - near.y) : 1e5);
+    list.sort((a, b) => far(a) - far(b));
+  }
+  const placed = (b) => [b.x, b.y, b.h].every(Number.isFinite);
+  // a line that starts a question with its number printed apart, to its left ("2." then the text)
+  const numbered = (n) => list.some((m) => m !== n && m.page === n.page && placed(m) && Math.abs(m.y - n.y) < 0.4 * n.h && m.x < n.x - 10 && NUMBER_ALONE.test(m.flat));
+  // the text ends with block b: the line below it in the same column must not go on with it
+  const endsHere = (b) =>
+    !placed(b) ||
+    !list.some(
+      (n) => placed(n) && n !== b && n.page === b.page && n.y > b.y && n.y - b.y <= 2.2 * b.h && n.x >= b.x - 30 && n.x <= b.x + 60 && GOES_ON.test(n.flat) && !numbered(n),
+    );
+  const failed = new Set(); // positions already tried (depth > 0): every path from there fails
   const go = (pos, depth) => {
-    if (depth > 40) return false;
+    if (depth > 60 || (depth && failed.has(pos))) return null;
     const rest = L.slice(pos);
-    for (const full of texts) {
+    for (const b of list) {
+      if (depth && STARTS_QUESTION.test(b.flat)) continue;
+      const full = b.flat;
       const starts = [0];
       if (depth === 0) for (let k = 1; k < full.length; k++) if (full[k - 1] === " " && NUMBER_PREFIX.test(full.slice(0, k))) starts.push(k);
       for (const k of starts) {
-        let s = full.slice(k);
-        if (rest === s || rest === s.replace(/\s\*$/, "")) return true;
-        if (ends.length && s.startsWith(`${rest} `) && tailOnly(s.slice(rest.length))) return true;
+        const s = full.slice(k);
+        if ((rest === s || rest === s.replace(/\s\*$/, "")) && endsHere(b)) return [b];
+        if (ends.length && s.startsWith(`${rest} `) && tailOnly(s.slice(rest.length)) && endsHere(b)) return [b];
         if (!rest.startsWith(s)) continue;
         const next = pos + s.length;
-        if (L[next] === " " && go(next + 1, depth + 1)) return true;
-        if (s.endsWith("-") && go(next, depth + 1)) return true;
+        const after = (L[next] === " " && go(next + 1, depth + 1)) || (s.endsWith("-") && go(next, depth + 1));
+        if (after) return [b, ...after];
       }
     }
-    return false;
+    if (depth) failed.add(pos);
+    return null;
   };
-  return go(0, 0);
+  return go(0, 0)?.map(({ flat: _f, page: _p, ...b }) => b) ?? null;
 }
