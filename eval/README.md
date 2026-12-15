@@ -40,7 +40,8 @@ printed (the number of the question goes in `n`). Reference-only keys, ignored b
 
 In a dry run the questions and introductions that the PDF's text blocks hold are answered as block
 references, as Claude is asked to; "PDF text blocks" in the report gives the number of blocks and how
-many of the reference texts were found printed as is (a scan has none).
+many of the reference texts were found printed as is (a scan has none). `report.json` also keeps
+the model step's warning for each form (texts to check) and the reasons of its layout checks.
 
 ## Running
 The pages are drawn by pdf.js in Chromium, as in the app, through Playwright. Playwright is not a

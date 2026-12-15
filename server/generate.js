@@ -18,7 +18,7 @@ import Anthropic from "@anthropic-ai/sdk";
 
 import { MAX_PAGE_B64 } from "../dist/geometry.js";
 import { validateModel } from "../dist/model.js";
-import { MAX_BLOCK_CHARS, MAX_BLOCKS, blockRefs, joinBlocks, printedBlocks } from "../dist/textblocks.js";
+import { MAX_BLOCK_CHARS, MAX_BLOCKS, blockRefs, joinBlocks, layoutProblem, printedBlocks } from "../dist/textblocks.js";
 
 const MAX_PAGES = 12;
 /** An error whose message is written for the owner and shown on the form. */
@@ -108,13 +108,15 @@ export function extractJson(text) {
 /**
  * Question labels and group introductions written as block references ("@p0b12 @p0b13") get the
  * blocks' text, word for word. Returns the model, the problems (unknown block, block of another
- * page than the question's) and the texts written out that the page's blocks do not hold as is
- * (`unprinted`, question ids or "intro N").
+ * page than the question's), the texts written out that the page's blocks do not hold as is
+ * (`unprinted`, question ids or "intro N") and the texts whose blocks are cut, skip a line or run
+ * into another question (`layout`, { name, why }), the same checks for both ways of giving a text.
  */
 export function withText(model, pages) {
   const byId = new Map(pages.flatMap((p) => (p.blocks || []).map((b) => [b.id, { ...b, page: p.page }])));
   const problems = [];
   const unprinted = [];
+  const layout = [];
   const near = (page) => pages.filter((p) => page === undefined || p.page === page || p.page === page + 1).flatMap((p) => p.blocks || []);
   // each block belongs to one text: a question that takes the next one's blocks merges two questions
   const owner = new Map();
@@ -130,12 +132,16 @@ export function withText(model, pages) {
     if (!ids) {
       const blocks = near(page);
       if (!blocks.length || !s.trim()) return s;
-      const used = printedBlocks(s, blocks, tails, place);
+      const used = printedBlocks(s, blocks, tails, place, { question: !/^intro /.test(name) });
       if (used) claim(used.map((b) => b.id).filter(Boolean), name, where);
       else unprinted.push(name);
       return s;
     }
-    if (ids.every((id) => byId.has(id))) claim(ids, name, where);
+    if (ids.every((id) => byId.has(id))) {
+      claim(ids, name, where);
+      const why = layoutProblem(ids.map((id) => byId.get(id)), near(page), { question: !/^intro /.test(name) });
+      if (why) layout.push({ name, why });
+    }
     const missing = ids.filter((id) => !byId.has(id));
     if (missing.length) {
       problems.push(`${where} : bloc inconnu ${missing.slice(0, 3).join(", ")}`);
@@ -171,7 +177,7 @@ export function withText(model, pages) {
       it.label = resolve(it.label, `question ${it.id ?? "?"}`, it.page, it.n, String(it.id ?? "?"), tails, { page: it.page, y: it.y });
     }
   }
-  return { model, problems, unprinted };
+  return { model, problems, unprinted, layout };
 }
 
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -269,27 +275,30 @@ export function createGenerator({ config, store, log, client = new Anthropic({ a
       let model;
       let problems;
       let unprinted = [];
+      let layout = [];
       try {
         const resolved = withText(extractJson(text), pages);
         model = toPoints(resolved.model, pages);
         problems = [...resolved.problems, ...validateModel(model, meta.pages)];
         unprinted = resolved.unprinted;
+        layout = resolved.layout;
       } catch {
         problems = ["la réponse ne contient pas de JSON lisible"];
       }
       // a text not found as printed goes back once; after that the model is kept, with a warning
-      if (!problems.length && (!unprinted.length || round === MAX_ROUNDS)) {
-        await store.saveModel(id, model);
-        if (unprinted.length) {
-          await store.updateMeta(id, {
-            error: `Modèle créé, mais ${unprinted.length} texte(s) ne se retrouvent pas mot pour mot dans le texte du PDF : ${unprinted.slice(0, 12).join(", ")}${unprinted.length > 12 ? "…" : ""}. Vérifie-les avec le formulaire original.`,
-          });
-        }
-        log.info("model_generated", "model generated", { rounds: round, pages: pages.length, tokens_in: usage.input, tokens_out: usage.output, dur_ms: Date.now() - started, served_by: msg.model, unprinted: unprinted.length });
+      const toCheck = [...unprinted, ...layout.map((l) => l.name)];
+      if (!problems.length && (!toCheck.length || round === MAX_ROUNDS)) {
+        // the warning is written with the model, in one step (the form never shows "ready" without it)
+        const warning = toCheck.length
+          ? `Modèle créé, mais ${toCheck.length} texte(s) ne se retrouvent pas mot pour mot dans le texte du PDF : ${toCheck.slice(0, 12).join(", ")}${toCheck.length > 12 ? "…" : ""}. Vérifie-les avec le formulaire original.`
+          : undefined;
+        await store.saveModel(id, model, warning);
+        log.info("model_generated", "model generated", { rounds: round, pages: pages.length, tokens_in: usage.input, tokens_out: usage.output, dur_ms: Date.now() - started, served_by: msg.model, unprinted: toCheck.length, layout: layout.slice(0, 20).map((l) => `${l.name}: ${l.why}`) });
         return;
       }
       problems.push(
         ...unprinted.map((u) => `${/^intro /.test(u) ? `groupe ${u.slice(6)}, intro` : `question ${u}`} : ce texte ne se trouve pas tel quel dans les blocs imprimés ; donne ses blocs (@pXbY) ou recopie-le exactement`),
+        ...layout.map((l) => `${/^intro /.test(l.name) ? `groupe ${l.name.slice(6)}, intro` : `question ${l.name}`} : ses blocs ${l.why} ; donne tous les blocs de ce texte, et seulement eux`),
       );
       if (round === MAX_ROUNDS) throw shown(`Modèle incomplet : ${problems.slice(0, 8).join(" ; ")}`);
       // second round: the same conversation, Claude's whole answer kept as is, plus the problems

@@ -433,3 +433,48 @@ test("pages without blocks (a scan): the text Claude writes is kept, no check", 
   assert.equal(client.calls.length, 1);
   assert.equal(done.error, undefined);
 });
+
+test("block references get the same checks: a cut, a skipped line or two questions run together go back, then a warning", () => {
+  const pages = pagesFor(1).map((p) => ({
+    ...p,
+    blocks: [
+      { id: "p0b0", x: 100, y: 400, w: 300, h: 20, text: "1. Je range ma chambre" },
+      { id: "p0b1", x: 120, y: 425, w: 300, h: 20, text: "et mon bureau" },
+      { id: "p0b2", x: 120, y: 450, w: 300, h: 20, text: "le lundi." },
+      { id: "p0b3", x: 100, y: 480, w: 300, h: 20, text: "2. J’arrose les plantes." },
+      { id: "p0b4", x: 100, y: 520, w: 300, h: 20, text: "Je lis le journal" },
+      { id: "p0b5", x: 100, y: 545, w: 300, h: 20, text: "Je lave la voiture" },
+    ],
+  }));
+  const check = (a1, a2 = "@p0b3") => {
+    const m = PIXEL_MODEL();
+    m.groups[0].items[0].label = a1;
+    m.groups[0].items[1].label = a2;
+    return withText(m, pages);
+  };
+  assert.deepEqual(check("@p0b0 @p0b1 @p0b2").layout, []);
+  // the number printed apart, given as the first block
+  const apart = structuredClone(pages);
+  apart[0].blocks.push({ id: "p0b6", x: 60, y: 600, w: 10, h: 20, text: "3" }, { id: "p0b7", x: 100, y: 600, w: 300, h: 20, text: "Je dors." });
+  const m3 = PIXEL_MODEL();
+  m3.groups[0].items = [{ ...m3.groups[0].items[0], n: 3, y: 600, label: "@p0b6 @p0b7" }];
+  const r3 = withText(m3, apart);
+  assert.deepEqual([r3.layout, r3.model.groups[0].items[0].label], [[], "Je dors."]);
+  assert.match(check("@p0b0").layout[0]?.why ?? "", /s'arrête avant la fin/, "cut at a line end");
+  assert.match(check("@p0b0 @p0b2").layout[0]?.why ?? "", /saute une ligne/, "a middle line left out");
+  assert.match(check("@p0b0 @p0b1 @p0b2 @p0b3", "@p0b4").layout[0]?.why ?? "", /question suivante/, "into numbered question 2");
+  assert.match(check("@p0b0 @p0b1 @p0b2", "@p0b4 @p0b5").layout[0]?.why ?? "", /deux lignes qui commencent/, "two unnumbered questions");
+  const colon = structuredClone(pages);
+  colon[0].blocks.push({ id: "p0b6", x: 100, y: 570, w: 300, h: 20, text: "Je dors (la nuit)" }, { id: "p0b7", x: 100, y: 595, w: 300, h: 20, text: "7 : Je mange." });
+  const mc = PIXEL_MODEL();
+  mc.groups[0].items = [{ ...mc.groups[0].items[0], y: 570, label: "@p0b6 @p0b7" }];
+  assert.match(withText(mc, colon).layout[0]?.why ?? "", /question suivante/, "into \"7 : \"");
+  mc.groups[0].items[0].label = "@p0b6 @p0b5";
+  assert.ok(withText(mc, colon).layout.length, "a line ending with ) then a capital");
+  // the same, written out by Claude
+  assert.deepEqual(check("Je range ma chambre et mon bureau le lundi.").unprinted, []);
+  for (const typed of ["Je range ma chambre", "Je range ma chambre le lundi.", "Je range ma chambre et mon bureau"]) {
+    assert.deepEqual(check(typed).unprinted, ["a1"], typed);
+  }
+  assert.deepEqual(check("Je range ma chambre et mon bureau le lundi.", "Je lis le journal Je lave la voiture").unprinted, ["a2"]);
+});

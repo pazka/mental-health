@@ -270,7 +270,8 @@ async function evalForm(f) {
     await writeFile(join(outDir, `${f.slug}.blocks.json`), JSON.stringify(blocksOf[f.slug], null, 1));
     const result = compare(done.model, f.reference, { runs: Number(args.runs) });
     const blocks = pages.reduce((n, p) => n + (p.blocks?.length || 0), 0);
-    return { form: f.slug, seconds, rounds: usage.rounds, tokensIn: usage.tokens_in, tokensOut: usage.tokens_out, blocks, fromPdf: coverage[f.slug], ...result };
+    // the model step's warning (texts not found word for word in the PDF's text), if any
+    return { form: f.slug, seconds, warning: done.meta.error, layout: usage.layout, rounds: usage.rounds, tokensIn: usage.tokens_in, tokensOut: usage.tokens_out, blocks, fromPdf: coverage[f.slug], ...result };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
