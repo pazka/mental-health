@@ -2,14 +2,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { compare, matchItems, norm, sameScoreLabel, sameTemplate, similarity } from "../eval/compare.js";
+import { compare, matchItems, norm, printed, sameScoreLabel, sameTemplate, sameWords, similarity } from "../eval/compare.js";
 
 const REF = () => ({
   version: 1,
   title: "Formulaire synthétique",
   mark: "cross",
   scale: [{ v: 0, label: "Jamais" }, { v: 1, label: "Parfois" }, { v: 2, label: "Souvent" }],
-  groups: [{ title: "Partie A", items: [
+  groups: [{ title: "Partie A", intro: "Pour chaque phrase, cochez la case qui ressemble le plus à votre semaine (une seule case).", items: [
     { id: "a1", n: 1, label: "Je range ma chambre le lundi.", page: 0, y: 100, opts: [{ x: 400 }, { x: 440 }, { x: 480 }] },
     { id: "a2", n: 2, label: "J’arrose les plantes du balcon.", page: 0, y: 130, opts: [{ x: 400 }, { x: 440 }, { x: 480 }] },
     { id: "a3", n: 3, label: "Je lis le journal au petit déjeuner.", page: 0, y: 160, opts: [{ x: 400 }, { x: 440 }, { x: 480 }] },
@@ -41,7 +41,7 @@ test("the same model passes everything", () => {
   );
 });
 
-test("ids, small spelling differences and 3 pt offsets do not count", () => {
+test("ids and 3 pt offsets do not count; a missing full stop is close wording but not word for word", () => {
   const g = REF();
   g.groups[0].items.forEach((it, i) => {
     it.id = `q${i + 1}`;
@@ -49,7 +49,12 @@ test("ids, small spelling differences and 3 pt offsets do not count", () => {
   });
   g.groups[0].items[1].label = "J'arrose les plantes du balcon";
   g.scores[0].itemPoints = { q3: { 0: 2, 1: 1, 2: 0 } };
-  const r = compare(g, REF());
+  let r = compare(g, REF());
+  assert.equal(r.metrics.wording, 1);
+  assert.equal(r.metrics.verbatim < 1, true);
+  assert.equal(r.pass, false, "word for word since 2026-12-15");
+  g.groups[0].items[1].label = "J'arrose les plantes du balcon.";
+  r = compare(g, REF());
   assert.equal(r.pass, true, JSON.stringify(r.metrics));
 });
 
@@ -290,4 +295,95 @@ test("two totals whose names are swapped fail, even with the right calculations"
   const both = REF();
   both.scores[1].label = "Total";
   assert.equal(compare(both, REF()).pass, false);
+});
+
+test("word for word: only spacing, line breaks, typographic apostrophes and quotes may differ", () => {
+  assert.equal(sameWords("J’arrose  les plantes\ndu balcon.", "J'arrose les plantes du balcon."), true);
+  assert.equal(sameWords("« Jamais »", '"Jamais"'), true);
+  assert.equal(sameWords("Et ensuite…", "Et ensuite..."), true);
+  assert.equal(printed("  a\t b "), "a b");
+  for (const g of [
+    "j’arrose les plantes du balcon.", // case
+    "J’arrose les plantes du balcon", // punctuation
+    "J’arose les plantes du balcon.", // spelling
+    "J’arrose les plantes sur le balcon.", // a word
+    "J’arrose les plantes (du balcon).", // parentheses
+    "J’arrose mes plantes du balcon.", // reworded
+    "2. J’arrose les plantes du balcon.", // printed number kept in the text
+  ]) assert.equal(sameWords(g, "J’arrose les plantes du balcon."), false, g);
+});
+
+test("verbatim metric: one reworded question, a changed, missing or invented introduction fail the form", () => {
+  assert.equal(compare(REF(), REF()).metrics.verbatim, 1);
+  const spacing = REF();
+  spacing.groups[0].items[1].label = "J'arrose  les plantes\ndu balcon.";
+  spacing.groups[0].intro = spacing.groups[0].intro.replace("(une seule case)", "(une  seule\ncase)");
+  assert.equal(compare(spacing, REF()).pass, true);
+
+  const reworded = REF();
+  reworded.groups[0].items[0].label = "Je range sa chambre le lundi.";
+  let r = compare(reworded, REF());
+  assert.equal(r.pass, false);
+  assert.equal(r.metrics.wording, 1, "close enough for the wording metric, not word for word");
+  assert.deepEqual(r.items.map((i) => i.verbatim), [false, true, true]);
+
+  const intro = REF();
+  intro.groups[0].intro = "Cochez la case qui ressemble le plus à votre semaine.";
+  assert.equal(compare(intro, REF()).pass, false, "a summarised introduction");
+  const none = REF();
+  delete none.groups[0].intro;
+  assert.equal(compare(none, REF()).pass, false, "a missing introduction");
+  const plain = () => {
+    const m = REF();
+    delete m.groups[0].intro;
+    return m;
+  };
+  r = compare(REF(), plain());
+  assert.equal(r.pass, false, "an introduction the paper form does not have");
+  const split = plain();
+  split.groups = [{ title: "A", items: split.groups[0].items.slice(0, 2) }, { title: "B", intro: "Texte inventé.", items: split.groups[0].items.slice(2) }];
+  r = compare(split, plain());
+  assert.equal(r.metrics.verbatim < 1, true, "an introduction on an extra group");
+});
+
+test("introductions: the reference's intro whole; with introMax, anything between the two", () => {
+  const max = () => {
+    const m = REF();
+    m.groups[0].introMax = `${m.groups[0].intro} Jamais : pas une fois. Souvent : plus de trois fois.`;
+    return m;
+  };
+  const g = max();
+  delete g.groups[0].introMax;
+  assert.equal(compare(g, max()).metrics.verbatim, 1, "just the intro");
+  g.groups[0].intro = max().groups[0].introMax;
+  assert.equal(compare(g, max()).metrics.verbatim, 1, "the longest");
+  g.groups[0].intro = `${REF().groups[0].intro} Jamais : pas une fois.`;
+  assert.equal(compare(g, max()).metrics.verbatim, 1, "in between");
+  g.groups[0].intro = `${REF().groups[0].intro} Jamais : aucune fois.`;
+  assert.equal(compare(g, max()).metrics.verbatim < 1, true, "reworded legend");
+  g.groups[0].intro = "Pour chaque phrase, cochez la case qui ressemble le plus à votre semaine.";
+  assert.equal(compare(g, max()).metrics.verbatim < 1, true, "a cut intro");
+  g.groups[0].intro = `${REF().groups[0].intro} Jamais : pas une fois.`;
+  assert.equal(compare(g, REF()).metrics.verbatim < 1, true, "no introMax: exactly the intro");
+  const also = REF();
+  also.groups[0].intro = "Pensez à votre 4ème anniversaire.";
+  also.groups[0].introAlso = ["Pensez à votre 4e anniversaire."];
+  for (const [text, ok] of [["Pensez à votre 4e anniversaire.", true], ["Pensez à votre 4ème anniversaire.", true], ["Pensez à votre quatrième anniversaire.", false]]) {
+    const x = REF();
+    x.groups[0].intro = text;
+    assert.equal(compare(x, also).metrics.verbatim === 1, ok, text);
+  }
+  const list = max();
+  list.groups[0].introMax = [list.groups[0].introMax, `Consignes : ${REF().groups[0].intro}`];
+  const x = REF();
+  x.groups[0].intro = `Consignes : ${REF().groups[0].intro}`;
+  assert.equal(compare(x, list).metrics.verbatim, 1, "one of the longest texts");
+});
+
+test("a question with no printed wording of its own (printedLabel: false) is not checked word for word", () => {
+  const ref = REF();
+  ref.groups[0].items[0].printedLabel = false;
+  const g = REF();
+  g.groups[0].items[0].label = "Je range ma chambre le lundi (série A)";
+  assert.equal(compare(g, ref).metrics.verbatim, 1);
 });

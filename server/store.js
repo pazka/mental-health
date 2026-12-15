@@ -163,12 +163,13 @@ export function createStore({ dataDir, staticDir }) {
       await atomic(join(d, "meta.json"), JSON.stringify(meta));
       return redrawn ? { ...meta, redrawn } : meta; // redrawn: not stored, for the log
     },
-    async saveModel(id, model) {
+    /** `warning`: shown on the form (the model step's texts to check), cleared by the next save. */
+    async saveModel(id, model, warning) {
       const { meta } = await this.get(id);
       const errs = validateModel(model, meta.pages);
       if (errs.length) throw Object.assign(new Error("invalid model"), { status: 422, details: errs.slice(0, 30) });
       await atomic(join(dir(id), "model.json"), JSON.stringify(model));
-      return this.updateMeta(id, { status: "ready", title: model.title, error: undefined });
+      return this.updateMeta(id, { status: "ready", title: model.title, error: warning || undefined });
     },
     async updateMeta(id, patch) {
       const { meta } = await this.get(id);

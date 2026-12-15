@@ -8,7 +8,7 @@ import { after, before, test } from "node:test";
 import { PDFDocument } from "../dist/vendor/pdf-lib.esm.min.js";
 import Anthropic from "@anthropic-ai/sdk";
 
-import { checkPages, createGenerator, extractJson, toPoints } from "../server/generate.js";
+import { checkPages, createGenerator, extractJson, toPoints, withText } from "../server/generate.js";
 import { createLogger } from "../server/log.js";
 import { createStore } from "../server/store.js";
 
@@ -125,6 +125,10 @@ test("a good first answer is saved in points; the request is the documented one"
   assert.equal(images.length, 1);
   assert.equal(images[0].source.media_type, "image/png");
   assert.match(content.at(-1).text, /deux questions/);
+  // word for word (owner ask 2026-12-15): questions and group introductions, no rewording
+  assert.match(p.system, /MOT POUR MOT/);
+  assert.match(p.system, /"intro"/);
+  assert.match(p.system, /Ne reformule pas/);
 });
 
 test("a model with problems gets one correction round, Claude's answer kept as is", async () => {
@@ -305,4 +309,194 @@ test("route: POST /generate answers 202, then 409 while running, 400 on bad page
     release();
     await new Promise((r) => server.close(r));
   }
+});
+
+// word for word (owner decision 2026-12-15): the PDF's text in blocks, Claude names the blocks
+const BLOCKS = [
+  { id: "p0b0", x: 100, y: 300, w: 300, h: 20, text: "Pour chaque phrase, cochez une case." },
+  { id: "p0b1", x: 100, y: 400, w: 300, h: 20, text: "1. Je range ma chambre" },
+  { id: "p0b2", x: 120, y: 425, w: 300, h: 20, text: "le lundi." },
+  { id: "p0b3", x: 100, y: 440, w: 300, h: 20, text: "2. J’arrose les plantes." },
+];
+const withBlocks = () => pagesFor(1).map((p) => ({ ...p, blocks: structuredClone(BLOCKS) }));
+const REFS_MODEL = () => {
+  const m = PIXEL_MODEL();
+  m.groups[0].intro = "@p0b0";
+  m.groups[0].items[0].label = "@p0b1 @p0b2";
+  m.groups[0].items[1].label = "@p0b3";
+  return m;
+};
+
+test("withText: references become the blocks' text, word for word; text written by Claude stays", () => {
+  const { model, problems } = withText(REFS_MODEL(), withBlocks());
+  assert.deepEqual(problems, []);
+  assert.equal(model.groups[0].intro, "Pour chaque phrase, cochez une case.");
+  assert.deepEqual(model.groups[0].items.map((i) => i.label), ["Je range ma chambre le lundi.", "J’arrose les plantes."]);
+  const typed = PIXEL_MODEL();
+  assert.equal(withText(typed, withBlocks()).model.groups[0].items[0].label, "Question un");
+  const bad = REFS_MODEL();
+  bad.groups[0].items[0].label = "@p0b1 @p0b99";
+  bad.groups[0].intro = "@p3b0";
+  let r = withText(bad, withBlocks());
+  assert.equal(r.problems.length, 2);
+  assert.match(r.problems.join(" "), /p0b99/);
+  assert.match(r.problems.join(" "), /p3b0/);
+  const elsewhere = PIXEL_MODEL();
+  elsewhere.scale[0].label = "@p0b1";
+  elsewhere.fields[0].label = "@p0b0";
+  elsewhere.groups[0].title = "@p0b2";
+  elsewhere.scores[0].label = "Total @p0b3";
+  r = withText(elsewhere, withBlocks());
+  assert.equal(r.problems.length, 4, r.problems.join("\n"));
+  assert.ok(r.problems.every((p) => /ne vont que dans/.test(p)));
+  // two questions merged: the second one's block is taken twice
+  const merged = REFS_MODEL();
+  merged.groups[0].items[0].label = "Je range ma chambre le lundi. J’arrose les plantes.";
+  r = withText(merged, withBlocks());
+  assert.deepEqual(r.unprinted, ["a1"], "runs into the block of numbered question 2");
+  const shared = REFS_MODEL();
+  shared.groups[0].items[1].label = "@p0b2";
+  assert.match(withText(shared, withBlocks()).problems.join(" "), /bloc p0b2 est déjà pris par a1/);
+  // the same wording printed in two parts: each question takes the copy at its own place
+  const pages = withBlocks();
+  pages[0].blocks.push({ id: "p0b4", x: 100, y: 900, w: 300, h: 20, text: "2. J’arrose les plantes." });
+  const again = PIXEL_MODEL();
+  again.groups[0].items[0].label = "Je range ma chambre le lundi.";
+  again.groups[0].items[1].label = "J’arrose les plantes.";
+  again.groups[0].items.push({ ...again.groups[0].items[1], id: "a3", n: 2, y: 900, label: "J’arrose les plantes." });
+  r = withText(again, pages);
+  assert.deepEqual([r.problems, r.unprinted], [[], []]);
+});
+
+test("checkPages: text blocks are optional, of their own page, short and well formed", () => {
+  assert.equal(checkPages(withBlocks(), 1), true);
+  assert.equal(checkPages(pagesFor(1).map((p) => ({ ...p, blocks: [] })), 1), true);
+  const cases = [
+    (b) => (b[0].id = "p1b0"), // another page's id
+    (b) => (b[1].id = "p0b0"), // twice the same id
+    (b) => (b[0].text = ""),
+    (b) => (b[0].text = "x".repeat(401)),
+    (b) => (b[0].x = "100"),
+    (b) => (b[0].y = Infinity),
+    (b) => b.push(null),
+  ];
+  for (const change of cases) {
+    const pages = withBlocks();
+    change(pages[0].blocks);
+    assert.equal(checkPages(pages, 1), false, change.toString());
+  }
+  assert.equal(checkPages(pagesFor(1).map((p) => ({ ...p, blocks: "texte" })), 1), false);
+  assert.equal(checkPages(pagesFor(1).map((p) => ({ ...p, blocks: Array.from({ length: 1501 }, (_, k) => ({ ...BLOCKS[0], id: `p0b${k}` })) })), 1), false);
+});
+
+test("the blocks are sent with their page; the saved model has the printed text; an unknown block gets a correction round", async () => {
+  const meta = await newForm();
+  const bad = REFS_MODEL();
+  bad.groups[0].items[1].label = "@p0b42";
+  const client = fakeClient([answer(fence(bad)), answer(fence(REFS_MODEL()))]);
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(meta.id, { pages: withBlocks() });
+  const { meta: done, model } = await settle(meta.id);
+  assert.equal(done.status, "ready");
+  assert.equal(client.calls.length, 2);
+  const texts = client.calls[0].messages[0].content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+  assert.match(texts, /p0b1 \[100, 400\] : 1\. Je range ma chambre/);
+  assert.match(client.calls[1].messages.at(-1).content, /bloc inconnu p0b42/);
+  assert.equal(model.groups[0].intro, "Pour chaque phrase, cochez une case.");
+  assert.equal(model.groups[0].items[0].label, "Je range ma chambre le lundi.");
+  assert.match(client.calls[0].system, /@p0b12 @p0b13/);
+});
+
+test("a text Claude writes on a page with blocks must be printed as is: one correction, then kept with a warning", async () => {
+  const meta = await newForm();
+  const typed = REFS_MODEL();
+  typed.groups[0].items[0].label = "Je range ma chambre le lundi."; // as printed: fine
+  typed.groups[0].items[1].label = "J’arrose mes plantes."; // reworded
+  const client = fakeClient([answer(fence(typed))]);
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(meta.id, { pages: withBlocks() });
+  const { meta: done, model } = await settle(meta.id);
+  assert.equal(client.calls.length, 2, "sent back once");
+  assert.match(client.calls[1].messages.at(-1).content, /question a2 : ce texte ne se trouve pas tel quel/);
+  assert.doesNotMatch(client.calls[1].messages.at(-1).content, /question a1/);
+  assert.equal(done.status, "ready");
+  assert.equal(model.groups[0].items[1].label, "J’arrose mes plantes.");
+  assert.match(done.error, /1 texte\(s\) ne se retrouvent pas mot pour mot.*a2/);
+});
+
+test("pages without blocks (a scan): the text Claude writes is kept, no check", async () => {
+  const meta = await newForm();
+  const client = fakeClient([answer(fence(PIXEL_MODEL()))]);
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(meta.id, { pages: pagesFor(1) });
+  const { meta: done } = await settle(meta.id);
+  assert.equal(client.calls.length, 1);
+  assert.equal(done.error, undefined);
+});
+
+test("block references get the same checks: a cut, a skipped line or two questions run together go back, then a warning", () => {
+  const pages = pagesFor(1).map((p) => ({
+    ...p,
+    blocks: [
+      { id: "p0b0", x: 100, y: 400, w: 300, h: 20, text: "1. Je range ma chambre" },
+      { id: "p0b1", x: 120, y: 425, w: 300, h: 20, text: "et mon bureau" },
+      { id: "p0b2", x: 120, y: 450, w: 300, h: 20, text: "le lundi." },
+      { id: "p0b3", x: 100, y: 480, w: 300, h: 20, text: "2. J’arrose les plantes." },
+      { id: "p0b4", x: 100, y: 520, w: 300, h: 20, text: "Je lis le journal" },
+      { id: "p0b5", x: 100, y: 545, w: 300, h: 20, text: "Je lave la voiture" },
+    ],
+  }));
+  const check = (a1, a2 = "@p0b3") => {
+    const m = PIXEL_MODEL();
+    m.groups[0].items[0].label = a1;
+    m.groups[0].items[1].label = a2;
+    return withText(m, pages);
+  };
+  assert.deepEqual(check("@p0b0 @p0b1 @p0b2").layout, []);
+  // the number printed apart, given as the first block
+  const apart = structuredClone(pages);
+  apart[0].blocks.push({ id: "p0b6", x: 60, y: 600, w: 10, h: 20, text: "3" }, { id: "p0b7", x: 100, y: 600, w: 300, h: 20, text: "Je dors." });
+  const m3 = PIXEL_MODEL();
+  m3.groups[0].items = [{ ...m3.groups[0].items[0], n: 3, y: 600, label: "@p0b6 @p0b7" }];
+  const r3 = withText(m3, apart);
+  assert.deepEqual([r3.layout, r3.model.groups[0].items[0].label], [[], "Je dors."]);
+  assert.match(check("@p0b0").layout[0]?.why ?? "", /s'arrêtent avant la fin/, "cut at a line end");
+  assert.match(check("@p0b0 @p0b2").layout[0]?.why ?? "", /sautent une ligne/, "a middle line left out");
+  assert.match(check("@p0b0 @p0b1 @p0b2 @p0b3", "@p0b4").layout[0]?.why ?? "", /question suivante/, "into numbered question 2");
+  assert.match(check("@p0b0 @p0b1 @p0b2", "@p0b4 @p0b5").layout[0]?.why ?? "", /deux lignes qui commencent/, "two unnumbered questions");
+  const colon = structuredClone(pages);
+  colon[0].blocks.push({ id: "p0b6", x: 100, y: 570, w: 300, h: 20, text: "Je dors (la nuit)" }, { id: "p0b7", x: 100, y: 595, w: 300, h: 20, text: "7 : Je mange." });
+  const mc = PIXEL_MODEL();
+  mc.groups[0].items = [{ ...mc.groups[0].items[0], y: 570, label: "@p0b6 @p0b7" }];
+  assert.match(withText(mc, colon).layout[0]?.why ?? "", /question suivante/, "into \"7 : \"");
+  mc.groups[0].items[0].label = "@p0b6 @p0b5";
+  assert.ok(withText(mc, colon).layout.length, "a line ending with ) then a capital");
+  // the same, written out by Claude
+  assert.match(check("@p0b1 @p0b2").layout[0]?.why ?? "", /commencent au milieu/, "first line left out");
+  assert.match(check("@p0b2").layout[0]?.why ?? "", /commencent au milieu/, "last line alone");
+  assert.deepEqual(check("et mon bureau le lundi.").unprinted, ["a1"], "typed, first line left out");
+  assert.deepEqual(check("Je range ma chambre et mon bureau le lundi.").unprinted, []);
+  for (const typed of ["Je range ma chambre", "Je range ma chambre le lundi.", "Je range ma chambre et mon bureau"]) {
+    assert.deepEqual(check(typed).unprinted, ["a1"], typed);
+  }
+  assert.deepEqual(check("Je range ma chambre et mon bureau le lundi.", "Je lis le journal Je lave la voiture").unprinted, ["a2"]);
+});
+
+test("the whole step on a layout problem: sent back with the reason, then kept with the warning; a later save clears it", async () => {
+  const meta = await newForm();
+  const pages = withBlocks();
+  const cut = REFS_MODEL();
+  cut.groups[0].items[0].label = "@p0b1"; // its second line p0b2 left out
+  const client = fakeClient([answer(fence(cut))]);
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(meta.id, { pages });
+  const { meta: done, model } = await settle(meta.id);
+  assert.equal(client.calls.length, 2);
+  assert.match(client.calls[1].messages.at(-1).content, /question a1 : ses blocs s'arrêtent avant la fin de la phrase/);
+  assert.equal(done.status, "ready");
+  assert.match(done.error, /1 texte\(s\).*a1/);
+  assert.equal(model.groups[0].items[0].label, "Je range ma chambre");
+  model.groups[0].items[0].label = "Je range ma chambre le lundi.";
+  const saved = await store.saveModel(meta.id, model);
+  assert.equal(saved.error, undefined, "the owner's fix clears the warning");
 });

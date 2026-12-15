@@ -369,6 +369,7 @@ async function renderForm(id) {
       (g) => `
       <section class="group">
         <h2>${esc(g.title)}</h2>
+        ${g.intro ? `<p class="group-intro">${esc(g.intro)}</p>` : ""}
         ${g.items.map((it) => itemBlock(spec, g, it, st, index++)).join("")}
       </section>`,
     )

@@ -6,6 +6,8 @@
  * compare(generated, reference, { runs, seed }) -> { metrics, items, scores, pass }
  *   structure   mark type, number of steps, questions, header fields
  *   wording     each reference question matched to the generated one whose text is closest
+ *   verbatim    questions and group introductions copied word for word (printed(): spacing,
+ *               apostrophes and quotes aside); an introduction the paper form does not have fails
  *   choices     same choice values and labels, in the same order
  *   totals      both models answered the same way (random answers, by choice position): equal totals
  *   positions   distance in points between each answer mark and the reference one (another page
@@ -15,8 +17,33 @@
  *   extraScores totals the reference does not have (an invented severity, a threshold…): must be 0
  */
 import { computeScore } from "../public/scoring.js";
+import { flat } from "../public/textblocks.js";
 
-const items = (m) => (m.groups || []).flatMap((g) => (g.items || []).map((it) => ({ ...it, scale: it.choices || g.scale || m.scale || [] })));
+const items = (m) =>
+  (m.groups || []).flatMap((g, group) => (g.items || []).map((it) => ({ ...it, group, scale: it.choices || g.scale || m.scale || [] })));
+
+/**
+ * Text as printed, for the word-for-word check (owner ask 2026-12-15: no rewording). Only what does
+ * not change a word is set aside: spacing and line breaks, typographic apostrophes and quotes, the
+ * "…" character. Case, accents, punctuation, every word and every parenthesis must be the same.
+ */
+export const printed = flat;
+export const sameWords = (a, b) => printed(a) === printed(b);
+
+/**
+ * A group introduction: the reference's `intro` word for word, whole. Where the paper form prints
+ * more around it that may fairly be taken in too (a legend of the answers), the reference gives the
+ * longest acceptable texts as `introMax` (a text or a list): the generated one must then hold
+ * `intro` and be held, word for word, in one of them. `introAlso` lists other acceptable writings of
+ * `intro` where the print itself allows two (a superscript: "4ème" or "4e").
+ */
+export function introOk(gen, refGroup) {
+  const g = printed(gen);
+  const cores = [refGroup.intro ?? "", ...(refGroup.introAlso || [])].map(printed);
+  const maxes = [refGroup.introMax ?? []].flat().map(printed);
+  if (!maxes.length) return cores.includes(g);
+  return cores.some((c) => g.includes(c)) && maxes.some((m) => m.includes(g));
+}
 
 /** Text as printed, compared without case, accents, punctuation or spacing differences. */
 export function norm(s) {
@@ -168,6 +195,7 @@ const ratio = (n, d) => (d ? n / d : 1);
 export const THRESHOLDS = {
   structure: 1, // mark type and question count exact
   wording: 0.9, // share of questions whose text is at least 90 % the same
+  verbatim: 1, // every question and group introduction word for word
   choices: 0.95, // share of questions with the same choices
   totals: 0.95, // share of random answer sets giving the same totals
   positions: 0.9, // share of answer marks within POSITION_TOLERANCE points
@@ -210,12 +238,38 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
       ref: r.id,
       gen: g?.id ?? null,
       text: m ? Math.round(m.text * 1000) / 1000 : 0,
+      // a reference question may print no wording of its own (a series of statements under a
+      // letter): `printedLabel: false`, and only its choices carry the text
+      verbatim: r.printedLabel === false ? !!g : !!g && sameWords(g.label, r.label),
       choices: sameChoices,
       page: g ? g.page === r.page : false,
       dist: d.map((x) => (Number.isFinite(x) ? Math.round(x * 10) / 10 : null)),
     };
   });
   const wording = ratio(perItem.filter((p) => p.text >= 0.9).length, perItem.length);
+  // group introductions: each reference group is paired with the generated group holding most of its
+  // matched questions; an introduction on either side must be the same text, word for word
+  const genGroups = gen.groups || [];
+  const pairedGroups = new Set();
+  const intros = (ref.groups || []).map((rg, k) => {
+    const votes = new Map();
+    ri.forEach((r, j) => {
+      if (r.group === k && match[j]) votes.set(gi[match[j].g].group, (votes.get(gi[match[j].g].group) || 0) + 1);
+    });
+    const best = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (best !== undefined) pairedGroups.add(best);
+    const gg = best === undefined ? null : genGroups[best];
+    return { group: k, ref: rg.intro ?? "", gen: gg?.intro ?? "", ok: introOk(gg?.intro ?? "", rg) };
+  });
+  // an introduction on a generated group no reference group pairs with is invented text
+  genGroups.forEach((gg, k) => {
+    if (!pairedGroups.has(k) && gg.intro) intros.push({ group: null, ref: "", gen: gg.intro, ok: false });
+  });
+  const introRows = intros.filter((r) => r.ref || r.gen);
+  const verbatim = ratio(
+    perItem.filter((p) => p.verbatim).length + introRows.filter((r) => r.ok).length,
+    perItem.length + introRows.length,
+  );
   const choices = ratio(perItem.filter((p) => p.choices).length, perItem.length);
   const allDist = perItem.flatMap((p) => p.dist.map((x) => (x === null ? Infinity : x)));
   const positions = ratio(allDist.filter((x) => x <= POSITION_TOLERANCE).length, allDist.length);
@@ -330,6 +384,7 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
   const metrics = {
     structure: structureOk ? 1 : 0,
     wording: round3(wording),
+    verbatim: round3(verbatim),
     choices: round3(choices),
     totals: round3(totals),
     positions: round3(positions),
@@ -346,6 +401,7 @@ export function compare(gen, ref, { runs = 50, seed = 1 } = {}) {
     metrics,
     structure,
     items: perItem,
+    intros: introRows.map(({ group, ok }) => ({ group, ok })),
     fields: fieldRows,
     scores: { matched: scoreMatch.map((s) => s?.id ?? null), extra: extraScores, labels: labelRows, outputs: outRows, diffs },
   };
