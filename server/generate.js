@@ -6,11 +6,19 @@
  * The owner's browser draws each page with pdf.js at a size Claude reads without resizing and sends
  * the images; Claude answers positions in pixels of those images; they are turned into PDF points
  * here. Forms marked as examples give Claude the expected structure (their models, as JSON).
+ *
+ * Word for word (owner decision 2026-12-15): when the PDF holds its text, the browser sends it too,
+ * in numbered blocks. Claude names the blocks of each question and group introduction ("@p0b12
+ * @p0b13") instead of writing the text, and the text is copied here from the blocks (withText), so
+ * no question is retyped or reworded. A text Claude still writes itself on such a page must be found
+ * as is in the blocks (printedIn), else it goes back to Claude once; if it is still not, the model
+ * is kept and the form says which questions to check. A scan has no blocks: Claude reads the image.
  */
 import Anthropic from "@anthropic-ai/sdk";
 
 import { MAX_PAGE_B64 } from "../dist/geometry.js";
 import { validateModel } from "../dist/model.js";
+import { MAX_BLOCK_CHARS, MAX_BLOCKS, blockRefs, joinBlocks, printedIn } from "../dist/textblocks.js";
 
 const MAX_PAGES = 12;
 /** An error whose message is written for the owner and shown on the form. */
@@ -23,9 +31,10 @@ const SYSTEM = `Tu transformes un formulaire papier vierge (questionnaire, éche
 3. d'écrire les réponses sur le PDF d'origine aux bons endroits.
 
 Règles :
-- Recopie les intitulés tels qu'ils sont imprimés (questions, choix, consignes utiles). N'invente rien.
+- Recopie le texte MOT POUR MOT, tel qu'il est imprimé : chaque question ("label"), chaque choix et chaque paragraphe qui introduit un groupe de questions ("intro" du groupe : la consigne ou la phrase qui précède les questions ; elle peut inclure la légende des réponses imprimée juste après). Ne reformule pas, ne résume pas, n'abrège pas, ne corrige ni l'orthographe ni la ponctuation, ne traduis pas, n'ajoute rien. Garde les majuscules, les accents, la ponctuation et les mots entre parenthèses. Seuls les retours à la ligne dus à la mise en page deviennent des espaces, et le numéro imprimé de la question va dans "n", pas dans "label". N'invente rien.
 - Comptes et totaux seulement, exactement comme le formulaire les décrit. Jamais de seuil, d'interprétation, de niveau de gravité ou de conseil, même si le formulaire en mentionne.
 - Si le formulaire ne dit pas comment compter, ne mets pas de "scores".
+- Texte imprimé en blocs : quand une page est accompagnée de ses blocs de texte (« p0b12 : texte »), tu ne recopies pas toi-même l'énoncé des questions ni les introductions de groupe : dans "label" (question) et "intro" (groupe), écris les identifiants des blocs qui les forment, dans l'ordre de lecture, chacun précédé de @ (par exemple "@p0b12 @p0b13"). Le serveur recopie le texte exact des blocs. Ne mets que les blocs de l'énoncé : pas ceux des choix de réponse, des colonnes ou des en-têtes ; un numéro de question au début du premier bloc est retiré automatiquement s'il est égal à "n". Si un énoncé n'existe dans aucun bloc (page scannée, texte dessiné), recopie-le mot pour mot. Les choix, champs et totaux s'écrivent toujours en texte.
 - Positions : en PIXELS des images de pages fournies, origine en haut à gauche, x vers la droite, y vers le bas. "page" compte à partir de 0. Pour une case à cocher, donne le centre de la case. Pour un texte, x est le début de la ligne où écrire et y la ligne de base (le bas des lettres).
 - Les tailles de police ("size") sont en points typographiques (8 à 11 en général).
 - Les "id" et "key" n'utilisent que lettres, chiffres, - _ . : (par exemple "q1", "a12", "nom").
@@ -38,7 +47,7 @@ Format du modèle (JSON) :
   "fields"?: [{ "key", "label", "page", "x", "y", "type"?: "text"|"date"|"choice"|"comb", "w"?: largeur, "size"?,
                "choices"?: [{ "v": "texte", "label", "x", "y"? }],   // type choice : une croix au choix
                "xs"?: [x de chaque case], "fmt"?: "ddmmyy" }],         // type comb : un caractère par case
-  "groups": [{ "title": "étape", "scale"?: [...],
+  "groups": [{ "title": "étape", "intro"?: "paragraphe imprimé avant les questions du groupe, mot pour mot", "scale"?: [...],
                "items": [{ "id", "n"?: numéro imprimé, "label": "question", "page", "y",
                            "opts": [{ "x", "y"?, "w"? }],   // une position par choix, dans l'ordre des choix ("w" : largeur du chiffre à entourer)
                            "choices"?: [...],                // choix propres à cette question
@@ -96,6 +105,47 @@ export function extractJson(text) {
   return JSON.parse(raw);
 }
 
+/**
+ * Question labels and group introductions written as block references ("@p0b12 @p0b13") get the
+ * blocks' text, word for word. Returns the model, the problems (unknown block, block of another
+ * page than the question's) and the texts written out that the page's blocks do not hold as is
+ * (`unprinted`, question ids or "intro N").
+ */
+export function withText(model, pages) {
+  const byId = new Map(pages.flatMap((p) => (p.blocks || []).map((b) => [b.id, { ...b, page: p.page }])));
+  const problems = [];
+  const unprinted = [];
+  const near = (page) => pages.filter((p) => page === undefined || p.page === page || p.page === page + 1).flatMap((p) => p.blocks || []);
+  const resolve = (s, where, page, n, name, tails = []) => {
+    const ids = blockRefs(s);
+    if (!ids) {
+      const blocks = near(page);
+      if (blocks.length && s.trim() && !printedIn(s, blocks, tails)) unprinted.push(name);
+      return s;
+    }
+    const missing = ids.filter((id) => !byId.has(id));
+    if (missing.length) {
+      problems.push(`${where} : bloc inconnu ${missing.slice(0, 3).join(", ")}`);
+      return s;
+    }
+    if (page !== undefined && ids.some((id) => byId.get(id).page !== page && byId.get(id).page !== page + 1)) {
+      problems.push(`${where} : blocs d'une autre page que la question (page ${page})`);
+    }
+    return joinBlocks(ids.map((id) => byId.get(id).text), n);
+  };
+  for (const [gi, g] of (Array.isArray(model?.groups) ? model.groups : []).entries()) {
+    if (!g || typeof g !== "object") continue;
+    if (typeof g.intro === "string") g.intro = resolve(g.intro, `groupe ${gi + 1}, intro`, undefined, undefined, `intro ${gi + 1}`);
+    for (const it of Array.isArray(g.items) ? g.items : []) {
+      if (!it || typeof it.label !== "string") continue;
+      const choices = [it.choices, g.scale, model.scale].find(Array.isArray) || [];
+      const tails = choices.map((c) => (c && typeof c.label === "string" ? c.label : "")).filter(Boolean);
+      it.label = resolve(it.label, `question ${it.id ?? "?"}`, it.page, it.n, String(it.id ?? "?"), tails);
+    }
+  }
+  return { model, problems, unprinted };
+}
+
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const MAGIC = { png: "iVBORw0KGgo", jpeg: "/9j/" }; // base64 of the PNG and JPEG signatures
 
@@ -111,8 +161,29 @@ export function checkPages(pages, pageCount) {
       p.data.length <= MAX_PAGE_B64 &&
       p.data.startsWith(MAGIC[p.type]) &&
       B64.test(p.data) &&
-      [p.width, p.height, p.pageWidth, p.pageHeight].every((n) => typeof n === "number" && n > 0 && n < 10000),
+      [p.width, p.height, p.pageWidth, p.pageHeight].every((n) => typeof n === "number" && n > 0 && n < 10000) &&
+      okBlocks(p.blocks, i),
   );
+}
+
+/** Text blocks of page i: optional; ids of that page, short texts, sane numbers. */
+function okBlocks(blocks, i) {
+  if (blocks === undefined) return true;
+  if (!Array.isArray(blocks) || blocks.length > MAX_BLOCKS) return false;
+  const ids = new Set();
+  return blocks.every((b) => {
+    const ok =
+      b &&
+      typeof b.id === "string" &&
+      new RegExp(`^p${i}b\\d{1,4}$`).test(b.id) &&
+      !ids.has(b.id) &&
+      typeof b.text === "string" &&
+      b.text.length > 0 &&
+      b.text.length <= MAX_BLOCK_CHARS &&
+      [b.x, b.y, b.w, b.h].every((n) => typeof n === "number" && Number.isFinite(n) && n > -10000 && n < 10000);
+    ids.add(b?.id);
+    return ok;
+  });
 }
 
 export function createGenerator({ config, store, log, client = new Anthropic({ apiKey: config.anthropicKey, timeout: 15 * 60 * 1000, maxRetries: 1 }) }) {
@@ -137,6 +208,12 @@ export function createGenerator({ config, store, log, client = new Anthropic({ a
     for (const p of pages) {
       content.push({ type: "text", text: `Page ${p.page} : image de ${p.width} × ${p.height} pixels.` });
       content.push({ type: "image", source: { type: "base64", media_type: `image/${p.type}`, data: p.data } });
+      if (p.blocks?.length) {
+        content.push({
+          type: "text",
+          text: `Texte imprimé de la page ${p.page}, en blocs (id [x, y de la ligne de base, en pixels] : texte) :\n${p.blocks.map((b) => `${b.id} [${Math.round(b.x)}, ${Math.round(b.y)}] : ${b.text}`).join("\n")}`,
+        });
+      }
     }
     content.push({
       type: "text",
@@ -163,17 +240,29 @@ export function createGenerator({ config, store, log, client = new Anthropic({ a
       const text = msg.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
       let model;
       let problems;
+      let unprinted = [];
       try {
-        model = toPoints(extractJson(text), pages);
-        problems = validateModel(model, meta.pages);
+        const resolved = withText(extractJson(text), pages);
+        model = toPoints(resolved.model, pages);
+        problems = [...resolved.problems, ...validateModel(model, meta.pages)];
+        unprinted = resolved.unprinted;
       } catch {
         problems = ["la réponse ne contient pas de JSON lisible"];
       }
-      if (!problems.length) {
+      // a text not found as printed goes back once; after that the model is kept, with a warning
+      if (!problems.length && (!unprinted.length || round === MAX_ROUNDS)) {
         await store.saveModel(id, model);
-        log.info("model_generated", "model generated", { rounds: round, pages: pages.length, tokens_in: usage.input, tokens_out: usage.output, dur_ms: Date.now() - started, served_by: msg.model });
+        if (unprinted.length) {
+          await store.updateMeta(id, {
+            error: `Modèle créé, mais ${unprinted.length} texte(s) ne se retrouvent pas mot pour mot dans le texte du PDF : ${unprinted.slice(0, 12).join(", ")}${unprinted.length > 12 ? "…" : ""}. Vérifie-les avec le formulaire original.`,
+          });
+        }
+        log.info("model_generated", "model generated", { rounds: round, pages: pages.length, tokens_in: usage.input, tokens_out: usage.output, dur_ms: Date.now() - started, served_by: msg.model, unprinted: unprinted.length });
         return;
       }
+      problems.push(
+        ...unprinted.map((u) => `${/^intro /.test(u) ? `groupe ${u.slice(6)}, intro` : `question ${u}`} : ce texte ne se trouve pas tel quel dans les blocs imprimés ; donne ses blocs (@pXbY) ou recopie-le exactement`),
+      );
       if (round === MAX_ROUNDS) throw shown(`Modèle incomplet : ${problems.slice(0, 8).join(" ; ")}`);
       // second round: the same conversation, Claude's whole answer kept as is, plus the problems
       messages.push({ role: "assistant", content: msg.content });

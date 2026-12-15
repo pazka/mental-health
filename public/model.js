@@ -10,7 +10,7 @@
  *   (page numbers count from 0)
  *   fields?: [{ key, label, page, x, y, type?: "text"|"date"|"choice"|"comb", size?, w?, choices?, xs?, fmt? }],
  *     (a "choice" field's choices: [{ v: text, label, x, y? }]; the page keeps field answers as text)
- *   groups: [{ title, scale?, items: [{ id, n?, label, page, y, opts: [{ x, y?, w? }], choices?, multi?, free?, specify? }] }],
+ *   groups: [{ title, intro?, scale?, items: [{ id, n?, label, page, y, opts: [{ x, y?, w? }], choices?, multi?, free?, specify? }] }],
  *   comment?: { label, page, x, y, w },
  *   scores?: [...]  (see scoring.js),  footer?: { page, x, y }
  * }
@@ -65,6 +65,7 @@ export function validateModel(m, pageCount = Infinity) {
       continue;
     }
     if (typeof g.title !== "string") errs.push(`groupe ${gi + 1} : title manquant`);
+    if (g.intro !== undefined && typeof g.intro !== "string") errs.push(`groupe ${gi + 1} : intro doit être un texte`);
     if (g.scale !== undefined) choiceList(g.scale, `groupe ${gi + 1}`);
     for (const it of g.items) {
       if (!isObj(it) || typeof it.id !== "string" || !SAFE_ID.test(it.id)) {

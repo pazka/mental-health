@@ -75,6 +75,11 @@ test("validateModel accepts a good model and names what is wrong in a bad one", 
   assert.ok(errs.some((e) => /nope/.test(e)), errs.join("\n"));
   assert.ok(validateModel({}, 1).length > 0);
   assert.ok(validateModel(null, 1).length > 0);
+  const intro = structuredClone(MODEL);
+  intro.groups[0].intro = "Une consigne imprimée.";
+  assert.deepEqual(validateModel(intro, 1), []);
+  intro.groups[0].intro = 3;
+  assert.ok(validateModel(intro, 1).some((e) => /intro/.test(e)));
 });
 
 test("validateModel refuses what would break the fill page or the PDF", () => {

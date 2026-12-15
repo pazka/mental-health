@@ -8,7 +8,7 @@ import { after, before, test } from "node:test";
 import { PDFDocument } from "../dist/vendor/pdf-lib.esm.min.js";
 import Anthropic from "@anthropic-ai/sdk";
 
-import { checkPages, createGenerator, extractJson, toPoints } from "../server/generate.js";
+import { checkPages, createGenerator, extractJson, toPoints, withText } from "../server/generate.js";
 import { createLogger } from "../server/log.js";
 import { createStore } from "../server/store.js";
 
@@ -125,6 +125,10 @@ test("a good first answer is saved in points; the request is the documented one"
   assert.equal(images.length, 1);
   assert.equal(images[0].source.media_type, "image/png");
   assert.match(content.at(-1).text, /deux questions/);
+  // word for word (owner ask 2026-12-15): questions and group introductions, no rewording
+  assert.match(p.system, /MOT POUR MOT/);
+  assert.match(p.system, /"intro"/);
+  assert.match(p.system, /Ne reformule pas/);
 });
 
 test("a model with problems gets one correction round, Claude's answer kept as is", async () => {
@@ -305,4 +309,102 @@ test("route: POST /generate answers 202, then 409 while running, 400 on bad page
     release();
     await new Promise((r) => server.close(r));
   }
+});
+
+// word for word (owner decision 2026-12-15): the PDF's text in blocks, Claude names the blocks
+const BLOCKS = [
+  { id: "p0b0", x: 100, y: 300, w: 300, h: 20, text: "Pour chaque phrase, cochez une case." },
+  { id: "p0b1", x: 100, y: 400, w: 300, h: 20, text: "1. Je range ma chambre" },
+  { id: "p0b2", x: 120, y: 425, w: 300, h: 20, text: "le lundi." },
+  { id: "p0b3", x: 100, y: 440, w: 300, h: 20, text: "2. J’arrose les plantes." },
+];
+const withBlocks = () => pagesFor(1).map((p) => ({ ...p, blocks: structuredClone(BLOCKS) }));
+const REFS_MODEL = () => {
+  const m = PIXEL_MODEL();
+  m.groups[0].intro = "@p0b0";
+  m.groups[0].items[0].label = "@p0b1 @p0b2";
+  m.groups[0].items[1].label = "@p0b3";
+  return m;
+};
+
+test("withText: references become the blocks' text, word for word; text written by Claude stays", () => {
+  const { model, problems } = withText(REFS_MODEL(), withBlocks());
+  assert.deepEqual(problems, []);
+  assert.equal(model.groups[0].intro, "Pour chaque phrase, cochez une case.");
+  assert.deepEqual(model.groups[0].items.map((i) => i.label), ["Je range ma chambre le lundi.", "J’arrose les plantes."]);
+  const typed = PIXEL_MODEL();
+  assert.equal(withText(typed, withBlocks()).model.groups[0].items[0].label, "Question un");
+  const bad = REFS_MODEL();
+  bad.groups[0].items[0].label = "@p0b1 @p0b99";
+  bad.groups[0].intro = "@p3b0";
+  const r = withText(bad, withBlocks());
+  assert.equal(r.problems.length, 2);
+  assert.match(r.problems.join(" "), /p0b99/);
+  assert.match(r.problems.join(" "), /p3b0/);
+});
+
+test("checkPages: text blocks are optional, of their own page, short and well formed", () => {
+  assert.equal(checkPages(withBlocks(), 1), true);
+  assert.equal(checkPages(pagesFor(1).map((p) => ({ ...p, blocks: [] })), 1), true);
+  const cases = [
+    (b) => (b[0].id = "p1b0"), // another page's id
+    (b) => (b[1].id = "p0b0"), // twice the same id
+    (b) => (b[0].text = ""),
+    (b) => (b[0].text = "x".repeat(401)),
+    (b) => (b[0].x = "100"),
+    (b) => (b[0].y = Infinity),
+    (b) => b.push(null),
+  ];
+  for (const change of cases) {
+    const pages = withBlocks();
+    change(pages[0].blocks);
+    assert.equal(checkPages(pages, 1), false, change.toString());
+  }
+  assert.equal(checkPages(pagesFor(1).map((p) => ({ ...p, blocks: "texte" })), 1), false);
+  assert.equal(checkPages(pagesFor(1).map((p) => ({ ...p, blocks: Array.from({ length: 1501 }, (_, k) => ({ ...BLOCKS[0], id: `p0b${k}` })) })), 1), false);
+});
+
+test("the blocks are sent with their page; the saved model has the printed text; an unknown block gets a correction round", async () => {
+  const meta = await newForm();
+  const bad = REFS_MODEL();
+  bad.groups[0].items[1].label = "@p0b42";
+  const client = fakeClient([answer(fence(bad)), answer(fence(REFS_MODEL()))]);
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(meta.id, { pages: withBlocks() });
+  const { meta: done, model } = await settle(meta.id);
+  assert.equal(done.status, "ready");
+  assert.equal(client.calls.length, 2);
+  const texts = client.calls[0].messages[0].content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+  assert.match(texts, /p0b1 \[100, 400\] : 1\. Je range ma chambre/);
+  assert.match(client.calls[1].messages.at(-1).content, /bloc inconnu p0b42/);
+  assert.equal(model.groups[0].intro, "Pour chaque phrase, cochez une case.");
+  assert.equal(model.groups[0].items[0].label, "Je range ma chambre le lundi.");
+  assert.match(client.calls[0].system, /@p0b12 @p0b13/);
+});
+
+test("a text Claude writes on a page with blocks must be printed as is: one correction, then kept with a warning", async () => {
+  const meta = await newForm();
+  const typed = REFS_MODEL();
+  typed.groups[0].items[0].label = "Je range ma chambre le lundi."; // as printed: fine
+  typed.groups[0].items[1].label = "J’arrose mes plantes."; // reworded
+  const client = fakeClient([answer(fence(typed))]);
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(meta.id, { pages: withBlocks() });
+  const { meta: done, model } = await settle(meta.id);
+  assert.equal(client.calls.length, 2, "sent back once");
+  assert.match(client.calls[1].messages.at(-1).content, /question a2 : ce texte ne se trouve pas tel quel/);
+  assert.doesNotMatch(client.calls[1].messages.at(-1).content, /question a1/);
+  assert.equal(done.status, "ready");
+  assert.equal(model.groups[0].items[1].label, "J’arrose mes plantes.");
+  assert.match(done.error, /1 texte\(s\) ne se retrouvent pas mot pour mot.*a2/);
+});
+
+test("pages without blocks (a scan): the text Claude writes is kept, no check", async () => {
+  const meta = await newForm();
+  const client = fakeClient([answer(fence(PIXEL_MODEL()))]);
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(meta.id, { pages: pagesFor(1) });
+  const { meta: done } = await settle(meta.id);
+  assert.equal(client.calls.length, 1);
+  assert.equal(done.error, undefined);
 });

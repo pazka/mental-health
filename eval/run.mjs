@@ -10,7 +10,8 @@
  *   node eval/run.mjs --data ~/mh-eval --dry-run            # the whole pipeline, Claude replaced by the reference
  *
  * Dataset (never in the repository): <data>/<form>/blank.pdf (or .png/.jpg) and reference.json,
- * optional hint.txt. Reports go to <data>/reports/<time>/ (report.json, report.md, <form>.model.json).
+ * optional hint.txt. Reports go to <data>/reports/<time>/ (report.json, report.md, <form>.model.json,
+ * <form>.blocks.json: the PDF's text blocks sent with the pages).
  */
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -21,7 +22,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { createStore } from "../server/store.js";
-import { THRESHOLDS, compare } from "./compare.js";
+import { joinBlocks, printedIn } from "../dist/textblocks.js";
+import { THRESHOLDS, compare, sameWords } from "./compare.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const dist = join(root, "dist");
@@ -128,6 +130,7 @@ function referenceClient(f) {
             });
             const inverse = pages.map((p) => ({ width: pageWidths[f.slug][p.page], pageWidth: p.width }));
             const model = toPoints(structuredClone(f.reference), inverse);
+            asBlockRefs(model, blocksOf[f.slug], f.slug);
             return { content: [{ type: "text", text: "```json\n" + JSON.stringify(model) + "\n```" }], stop_reason: "end_turn", usage: { input_tokens: 0, output_tokens: 0 }, model: "dry-run" };
           },
         }),
@@ -136,6 +139,60 @@ function referenceClient(f) {
   };
 }
 const pageWidths = {};
+const blocksOf = {};
+const coverage = {};
+
+/**
+ * Dry run: each question and group introduction the PDF's text blocks can give word for word is
+ * answered as block references, as Claude is asked to, so the run goes through the same path
+ * (references → text on the server); the others are written out, and counted as found when the
+ * server's check finds them printed as is. Found / all is reported ("PDF text blocks").
+ */
+function asBlockRefs(model, pages, slug) {
+  const all = (pages || []).flatMap((p) => (p.blocks || []).map((b) => ({ ...b, page: p.page })));
+  const find = (text, n, page) => {
+    const pool = page === undefined ? all : all.filter((b) => b.page === page || b.page === page + 1);
+    for (let i = 0; i < pool.length; i++) {
+      const start = pool[i];
+      const seq = [start];
+      if (sameWords(joinBlocks(seq.map((b) => b.text), n), text)) return seq;
+      for (let j = i + 1; j < pool.length && seq.length < 12; j++) {
+        const b = pool[j];
+        const last = seq.at(-1);
+        if (b.page === last.page && b.y - last.y > 3 * last.h) break;
+        // the same column: starts near the first block's left edge (answer columns are skipped)
+        if (b.x < start.x - 30 || b.x > start.x + 60) continue; // a hanging indent after the number is fine
+        seq.push(b);
+        const joined = joinBlocks(seq.map((x) => x.text), n);
+        if (sameWords(joined, text)) return seq;
+        if (!sameWords(text.slice(0, joined.length), joined) && joined.length > text.length) break;
+      }
+    }
+    return null;
+  };
+  let found = 0;
+  let total = 0;
+  const missing = [];
+  for (const g of model.groups) {
+    if (g.intro) {
+      total++;
+      const seq = find(g.intro);
+      if (seq) (g.intro = seq.map((b) => `@${b.id}`).join(" ")), found++;
+      else if (all.length && printedIn(g.intro, all)) found++;
+      else missing.push(`intro of ${g.title}`);
+    }
+    for (const it of g.items) {
+      if (!it.label) continue; // a free row: its wording is typed by the person
+      total++;
+      const seq = find(it.label, it.n, it.page);
+      if (seq) (it.label = seq.map((b) => `@${b.id}`).join(" ")), found++;
+      // not as whole blocks (answer words on the same line): written out, checked by the server
+      else if (all.length && printedIn(it.label, all.filter((b) => b.page === it.page || b.page === it.page + 1), (it.choices || g.scale || model.scale || []).map((c) => c.label))) found++;
+      else missing.push(it.id);
+    }
+  }
+  coverage[slug] = { found, total, missing };
+}
 
 /* ---------- pages drawn by pdf.js in a browser, exactly as the app does ---------- */
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".pfb": "application/octet-stream", ".html": "text/html" };
@@ -187,6 +244,7 @@ async function evalForm(f) {
     const meta = await store.create({ bytes: await readFile(f.blank), type: f.type });
     const pages = await renderPages(await store.source(meta.id));
     pageWidths[f.slug] = pages.map((p) => p.pageWidth);
+    blocksOf[f.slug] = pages.map(({ page, blocks }) => ({ page, blocks }));
     let usage = {};
     const log = {
       info: (event, _msg, fields) => event === "model_generated" && (usage = fields),
@@ -206,8 +264,10 @@ async function evalForm(f) {
     const seconds = Math.round((Date.now() - started) / 1000);
     if (!done.model || done.meta.status !== "ready") return { form: f.slug, error: done.meta.error || "no model", seconds };
     await writeFile(join(outDir, `${f.slug}.model.json`), JSON.stringify(done.model, null, 2));
+    await writeFile(join(outDir, `${f.slug}.blocks.json`), JSON.stringify(blocksOf[f.slug], null, 1));
     const result = compare(done.model, f.reference, { runs: Number(args.runs) });
-    return { form: f.slug, seconds, rounds: usage.rounds, tokensIn: usage.tokens_in, tokensOut: usage.tokens_out, ...result };
+    const blocks = pages.reduce((n, p) => n + (p.blocks?.length || 0), 0);
+    return { form: f.slug, seconds, rounds: usage.rounds, tokensIn: usage.tokens_in, tokensOut: usage.tokens_out, blocks, fromPdf: coverage[f.slug], ...result };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -242,12 +302,12 @@ const lines = [
     .map(([k, v]) => `${k} ≥ ${pct(v)}`)
     .join(", ")}; positions within 6 pt; no total the reference does not have.`,
   "",
-  "| Form | Result | Structure | Wording | Choices | Totals | Positions | Fields | Total places | Total names | Extra totals | Median distance | Rounds | Tokens in/out | Time |",
-  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+  "| Form | Result | Structure | Wording | Word for word | PDF text blocks | Choices | Totals | Positions | Fields | Total places | Total names | Extra totals | Median distance | Rounds | Tokens in/out | Time |",
+  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   ...results.map((r) =>
     r.error
-      ? `| ${r.form} | error: ${r.error.slice(0, 80)} | | | | | | | | | | | | | ${r.seconds ?? ""} s |`
-      : `| ${r.form} | ${r.pass ? "pass" : "**fail**"} | ${r.metrics.structure ? "ok" : `**${r.structure.questions[0]}/${r.structure.questions[1]} q, mark ${r.structure.mark ? "ok" : "differs"}**`} | ${pct(r.metrics.wording)} | ${pct(r.metrics.choices)} | ${pct(r.metrics.totals)} | ${pct(r.metrics.positions)} | ${pct(r.metrics.fields)} | ${pct(r.metrics.outputs)} | ${r.metrics.scoreLabels === 1 ? "ok" : `**${r.scores.labels.filter((l) => !l.ok).map((l) => l.why).join("; ")}**`} | ${r.metrics.extraScores ? `**${r.scores.extra.join(", ")}**` : "none"} | ${r.metrics.positionMedianPt ?? "–"} pt | ${r.rounds ?? ""} | ${r.tokensIn ?? ""}/${r.tokensOut ?? ""} | ${r.seconds} s |`,
+      ? `| ${r.form} | error: ${r.error.slice(0, 80)} | | | | | | | | | | | | | | | ${r.seconds ?? ""} s |`
+      : `| ${r.form} | ${r.pass ? "pass" : "**fail**"} | ${r.metrics.structure ? "ok" : `**${r.structure.questions[0]}/${r.structure.questions[1]} q, mark ${r.structure.mark ? "ok" : "differs"}**`} | ${pct(r.metrics.wording)} | ${pct(r.metrics.verbatim)} | ${r.blocks ? `${r.blocks}${r.fromPdf && args["dry-run"] ? ` (${r.fromPdf.found}/${r.fromPdf.total} texts)` : ""}` : "none (scan)"} | ${pct(r.metrics.choices)} | ${pct(r.metrics.totals)} | ${pct(r.metrics.positions)} | ${pct(r.metrics.fields)} | ${pct(r.metrics.outputs)} | ${r.metrics.scoreLabels === 1 ? "ok" : `**${r.scores.labels.filter((l) => !l.ok).map((l) => l.why).join("; ")}**`} | ${r.metrics.extraScores ? `**${r.scores.extra.join(", ")}**` : "none"} | ${r.metrics.positionMedianPt ?? "–"} pt | ${r.rounds ?? ""} | ${r.tokensIn ?? ""}/${r.tokensOut ?? ""} | ${r.seconds} s |`,
   ),
   "",
   `Passed: ${results.filter((r) => r.pass).length} / ${results.length}.`,

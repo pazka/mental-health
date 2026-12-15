@@ -5,6 +5,7 @@
  *     so the pixel positions it answers map back exactly to PDF points.
  */
 import { MAX_PAGE_B64, PNG_UNTIL_B64, llmSize } from "./geometry.js";
+import { blocksFromItems } from "./textblocks.js";
 import * as pdfjs from "./vendor/pdf.min.mjs";
 
 export { llmSize };
@@ -40,6 +41,8 @@ export async function renderPage(doc, index, scale, canvas = document.createElem
  * Every page as an image (base64) at the size Claude reads as is, with what maps pixels to points.
  * PNG for printed forms; JPEG when the PNG would be heavy (scans, photos). Uploads are made upright
  * by the server, and the size is taken from the page as it is seen in any case.
+ * With the image, the page's printed text in blocks (textblocks.js), in pixels of that image; a scan
+ * has none.
  */
 export async function pagesForModel(bytes) {
   const doc = await openPdf(bytes);
@@ -70,10 +73,23 @@ export async function pagesForModel(bytes) {
       }
       if (data.length > MAX_PAGE_B64) throw new Error(`La page ${i + 1} reste trop lourde pour être envoyée.`);
       canvas.width = canvas.height = 0; // free the bitmap now
-      out.push({ page: i, type, data, width: tw, height: th, pageWidth: pw, pageHeight: ph });
+      const blocks = blocksFromItems(await textItems(page, viewport), i);
+      out.push({ page: i, type, data, width: tw, height: th, pageWidth: pw, pageHeight: ph, blocks });
     }
   } finally {
     await doc.loadingTask.destroy();
   }
   return out;
+}
+
+/** pdf.js text items of a page, in pixels of `viewport` (x start, y baseline, width, font height). */
+async function textItems(page, viewport) {
+  const { items } = await page.getTextContent();
+  return items
+    .filter((it) => typeof it.str === "string" && Array.isArray(it.transform))
+    .map((it) => {
+      const m = pdfjs.Util.transform(viewport.transform, it.transform);
+      const h = Math.hypot(m[2], m[3]);
+      return { str: it.str, x: m[4], y: m[5], w: it.width * viewport.scale, h };
+    });
 }

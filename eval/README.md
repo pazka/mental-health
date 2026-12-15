@@ -10,6 +10,7 @@ validation and the correction round) and compares the model Claude writes with t
 |---|---|---|
 | structure | mark type (cross / circle / text) and number of questions | exact |
 | wording | each reference question matched to the generated one with the closest text; text ≥ 90 % the same | 90 % of questions |
+| word for word | every question and every group introduction (`intro`) copied exactly: only spacing, line breaks, typographic apostrophes and quotes and "…" may differ; an introduction the paper form does not have fails | all |
 | choices | same choice values and labels, same order, same single / multiple choice | 95 % of questions |
 | totals | 50 random answer sets (by choice position) on both models: every total equal | 95 % of sets |
 | positions | each answer mark within 6 pt of the reference mark, on the same page | 90 % of marks |
@@ -25,7 +26,21 @@ One folder per form: `blank.pdf` (or `.png` / `.jpg`), `reference.json` (a model
 `public/model.js` accepts, positions in PDF points), optional `hint.txt` (what the owner would type in
 "Précision"). The runner refuses a dataset folder inside the repository. Reports are written to
 `<dataset>/reports/<time>/`: `report.md`, `report.json` (every question's text score, choices and
-distances, every total that differed) and each generated model.
+distances, every total that differed), each generated model and `<form>.blocks.json`, the PDF's text
+blocks sent to Claude with the pages.
+
+Word for word, in `reference.json`: every question's `label` and every group's `intro` exactly as
+printed (the number of the question goes in `n`). Reference-only keys, ignored by the app:
+- `introMax` (a text or a list): where the form prints more around the introduction that may fairly
+  be taken in too (the legend of the answers, an "Instructions :" heading), the longest acceptable
+  texts; the generated introduction must hold `intro` and be held in one of them;
+- `introAlso`: other writings of `intro` the print allows (a superscript "4ème" read as "4e");
+- `printedLabel: false` on a question that prints no wording of its own (a series of statements under
+  a letter): its label is not checked word for word, its choices carry the text.
+
+In a dry run the questions and introductions that the PDF's text blocks hold are answered as block
+references, as Claude is asked to; "PDF text blocks" in the report gives the number of blocks and how
+many of the reference texts were found printed as is (a scan has none).
 
 ## Running
 The pages are drawn by pdf.js in Chromium, as in the app, through Playwright. Playwright is not a

@@ -21,3 +21,4 @@ reference.json
 *.model.json
 eval-data/
 reports/
+*.blocks.json
