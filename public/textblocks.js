@@ -119,7 +119,8 @@ const numbered = (list, n) =>
 
 /**
  * What is wrong with taking these blocks, in this order, as one text (a question when `question`),
- * or null. The text must not stop where the next line of its column goes on with the sentence (lower
+ * or null, worded to follow "ses blocs" in the correction sent to Claude. A question must not start
+ * on a line that goes on with the sentence above it (its first line left out). The text must not stop where the next line of its column goes on with the sentence (lower
  * case or "(" first), must not leave out a line of its column between two of its blocks, and must
  * not run into another question: a block starting with a number ("4. "), a line whose number is
  * printed apart, or, for a question, a line starting with a capital after a line that does not end a
@@ -135,20 +136,26 @@ export function layoutProblem(seq, blocks, { question = false } = {}) {
   const firstLine = (b) => placed(b) && placed(used[0]) && b.page === used[0].page && Math.abs(b.y - used[0].y) < 0.4 * b.h;
   for (let i = 1; i < used.length; i++) {
     const b = used[i];
-    if (STARTS_QUESTION.test(b.flat) || (placed(b) && !firstLine(b) && numbered(list, b))) return "va jusque dans la question suivante";
+    if (STARTS_QUESTION.test(b.flat) || (placed(b) && !firstLine(b) && numbered(list, b))) return "vont jusque dans la question suivante";
     const before = used[i - 1];
-    if (question && i > lead && /^\p{Lu}/u.test(b.flat) && !/[.?!:;…»"]$/.test(before.flat)) return "réunit deux lignes qui commencent chacune une question";
+    if (question && i > lead && /^\p{Lu}/u.test(b.flat) && !/[.?!:;…»"]$/.test(before.flat)) return "réunissent deux lignes qui commencent chacune une question";
     if (placed(b) && placed(before) && b.page === before.page && b.y > before.y + 0.4 * b.h) {
       const skipped = list.some((n) => placed(n) && n.page === b.page && !used.includes(n) && n.y > before.y + 0.4 * b.h && n.y < b.y - 0.4 * b.h && column(first, n) && !NUMBER_ALONE.test(n.flat));
-      if (skipped) return "saute une ligne";
+      if (skipped) return "sautent une ligne";
     }
+  }
+  // nor start on a line that goes on with the sentence above it (its first line left out): lower case
+  // or "(" first, no number of its own, and a line above it in its column
+  if (question && placed(first) && !lead && GOES_ON.test(first.flat) && !numbered(list, first)) {
+    const above = list.some((n) => placed(n) && !used.includes(n) && n.page === first.page && n.y < first.y - 0.4 * first.h && first.y - n.y <= 2.2 * first.h && column(n, first) && !NUMBER_ALONE.test(n.flat));
+    if (above) return "commencent au milieu d'une phrase (la ligne au-dessus la commence)";
   }
   const last = used.at(-1);
   if (placed(last) && placed(first)) {
     const goesOn = list.some(
       (n) => placed(n) && !used.includes(n) && n.page === last.page && n.y > last.y + 0.4 * last.h && n.y - last.y <= 2.2 * last.h && column(first, n) && GOES_ON.test(n.flat) && !numbered(list, n),
     );
-    if (goesOn) return "s'arrête avant la fin de la phrase (la ligne suivante la continue)";
+    if (goesOn) return "s'arrêtent avant la fin de la phrase (la ligne suivante la continue)";
   }
   return null;
 }

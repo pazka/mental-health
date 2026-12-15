@@ -460,8 +460,8 @@ test("block references get the same checks: a cut, a skipped line or two questio
   m3.groups[0].items = [{ ...m3.groups[0].items[0], n: 3, y: 600, label: "@p0b6 @p0b7" }];
   const r3 = withText(m3, apart);
   assert.deepEqual([r3.layout, r3.model.groups[0].items[0].label], [[], "Je dors."]);
-  assert.match(check("@p0b0").layout[0]?.why ?? "", /s'arrête avant la fin/, "cut at a line end");
-  assert.match(check("@p0b0 @p0b2").layout[0]?.why ?? "", /saute une ligne/, "a middle line left out");
+  assert.match(check("@p0b0").layout[0]?.why ?? "", /s'arrêtent avant la fin/, "cut at a line end");
+  assert.match(check("@p0b0 @p0b2").layout[0]?.why ?? "", /sautent une ligne/, "a middle line left out");
   assert.match(check("@p0b0 @p0b1 @p0b2 @p0b3", "@p0b4").layout[0]?.why ?? "", /question suivante/, "into numbered question 2");
   assert.match(check("@p0b0 @p0b1 @p0b2", "@p0b4 @p0b5").layout[0]?.why ?? "", /deux lignes qui commencent/, "two unnumbered questions");
   const colon = structuredClone(pages);
@@ -472,9 +472,31 @@ test("block references get the same checks: a cut, a skipped line or two questio
   mc.groups[0].items[0].label = "@p0b6 @p0b5";
   assert.ok(withText(mc, colon).layout.length, "a line ending with ) then a capital");
   // the same, written out by Claude
+  assert.match(check("@p0b1 @p0b2").layout[0]?.why ?? "", /commencent au milieu/, "first line left out");
+  assert.match(check("@p0b2").layout[0]?.why ?? "", /commencent au milieu/, "last line alone");
+  assert.deepEqual(check("et mon bureau le lundi.").unprinted, ["a1"], "typed, first line left out");
   assert.deepEqual(check("Je range ma chambre et mon bureau le lundi.").unprinted, []);
   for (const typed of ["Je range ma chambre", "Je range ma chambre le lundi.", "Je range ma chambre et mon bureau"]) {
     assert.deepEqual(check(typed).unprinted, ["a1"], typed);
   }
   assert.deepEqual(check("Je range ma chambre et mon bureau le lundi.", "Je lis le journal Je lave la voiture").unprinted, ["a2"]);
+});
+
+test("the whole step on a layout problem: sent back with the reason, then kept with the warning; a later save clears it", async () => {
+  const meta = await newForm();
+  const pages = withBlocks();
+  const cut = REFS_MODEL();
+  cut.groups[0].items[0].label = "@p0b1"; // its second line p0b2 left out
+  const client = fakeClient([answer(fence(cut))]);
+  const gen = createGenerator({ config, store, log, client });
+  await gen.start(meta.id, { pages });
+  const { meta: done, model } = await settle(meta.id);
+  assert.equal(client.calls.length, 2);
+  assert.match(client.calls[1].messages.at(-1).content, /question a1 : ses blocs s'arrêtent avant la fin de la phrase/);
+  assert.equal(done.status, "ready");
+  assert.match(done.error, /1 texte\(s\).*a1/);
+  assert.equal(model.groups[0].items[0].label, "Je range ma chambre");
+  model.groups[0].items[0].label = "Je range ma chambre le lundi.";
+  const saved = await store.saveModel(meta.id, model);
+  assert.equal(saved.error, undefined, "the owner's fix clears the warning");
 });
