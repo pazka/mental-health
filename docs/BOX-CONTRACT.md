@@ -35,9 +35,12 @@ their own. Secrets live in a mode-600 env file next to the compose file on the b
 7. **Trust `X-Forwarded-For` only from proxies** (`127.0.0.0/8`, `::1`, `172.16.0.0/12`). Traefik
    reaches the container through Docker's port proxy, so the peer IP is a 172.x gateway.
 8. **Log JSON lines to stdout** (no raw client IPs unless needed; hash them).
-9. **Never need the agent to see a secret.** Admin credentials etc. are produced by an
-   interactive owner-run script (e.g. `scripts/set-admin.sh`: hidden prompt → hash written into
-   the env file).
+9. **Never need the agent to see a secret.** Every value the owner must type (password, API key,
+   token) is declared in `.env.example` as `# owner-input: NAME KIND [optional] [match=REGEX] -- prompt`
+   (KIND `secret`, `password`, `text`, or `hook=scripts/<x>.sh` for the app's own script, e.g. one that
+   hashes an admin password into the env file it is given). The box tool `hosh-app-setup` asks the
+   owner for them at the first install (`install <app> vX.Y.Z`) and when he changes them
+   (`secrets <app> [NAME]`, then a redeploy): one owner command, values hidden and never logged.
 10. **Deploy only through the box runner `hosh-deploy`.** Ship from the template, rendered for this
     app: `deploy/hosh-deploy.conf` (service, image, env var holding the tag, host, port, health path,
     optional `POST_DEPLOY` smoke run *inside* the container), `deploy/traefik-route.yml.tmpl`,
