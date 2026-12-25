@@ -3,6 +3,9 @@
 Forms used in tests are **made up** (CLAUDE.md: never a real questionnaire in the repo).
 Automated: `npm run build && npm test` (server, scoring, PDF filling) and `node server/smoke.js <url>`
 (the deployed container). Browser runs use a local data folder and a throwaway password.
+`test/log.test.js` starts the real server (`node server/main.js`) and reads its stdout: the startup and
+shutdown lines, and the error line of a start without the built front-end, have the fields of the logging
+standard (hosh-management AGENTS.md section 11); a `/healthz` request adds no line at info.
 
 | # | Use case | Where it is checked |
 |---|---|---|
