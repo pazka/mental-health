@@ -17,7 +17,7 @@
     "eval": "node eval/run.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.20.0"
+    "@anthropic-ai/sdk": "1.23.0"
   },
   "devDependencies": {
     "pdf-lib": "1.17.1",
